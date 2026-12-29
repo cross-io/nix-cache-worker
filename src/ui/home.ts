@@ -1,38 +1,48 @@
-const DEFAULT_CACHE_ORIGIN = "https://cache.example.org";
-const DEFAULT_REPOSITORY_URL = "https://github.com/ihciah/nix-cache-worker";
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[character] ?? character);
-}
-
-function cacheHost(origin: string): string {
-  try {
-    return new URL(origin).host || "cache.example.org";
-  } catch {
-    return "cache.example.org";
-  }
-}
+import homeStyles from "./home.styles.html";
+import baseStyles from "./shared/base.html";
+import copyScript from "./shared/copy.html";
+import { codeBlock, DEFAULT_CACHE_ORIGIN, escapeHtml, outputBlock, renderPage, siteFooter } from "./shared/html";
 
 function normalizeOrigin(value: string | undefined): string | undefined {
-  const candidate = value?.trim().replace(/\/+$/, "");
+  const candidate = value?.trim();
   if (!candidate) return undefined;
   try {
     const url = new URL(candidate);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-    return url.origin;
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : undefined;
   } catch {
     return undefined;
   }
 }
 
-function productFooter(): string {
-  return `<footer class="site-footer">Powered by <a href="${escapeHtml(DEFAULT_REPOSITORY_URL)}" target="_blank" rel="noreferrer">NixCacheWorker</a></footer>`;
+/** The address as a heading that wraps at dots before it breaks inside a label. */
+function addressHeading({ protocol, host }: URL): string {
+  return `<h1 class="address"><span class="scheme">${protocol}//</span>${escapeHtml(host).replaceAll(".", ".<wbr>")}</h1>`;
+}
+
+function fact(name: string, value: string, note = "", copyable = true): string {
+  const copy = copyable ? `<button class="button" type="button" data-copy="${escapeHtml(value)}" hidden>Copy</button>` : "";
+  return `<div><dt>${name}</dt><dd><code>${escapeHtml(value)}</code><small>${note}</small></dd>${copy}</div>`;
+}
+
+function moduleSnippet(origin: string, signingKey: string): string {
+  return `nix.settings = {
+  substituters = lib.mkForce [
+    "https://cache.nixos.org"
+    "${origin}"
+  ];
+  trusted-public-keys = lib.mkForce [
+    "cache.nixos.org-1:<existing-cache-key>"
+    "${signingKey}"
+  ];
+};`;
+}
+
+function tokenSection(hostname: string): string {
+  return `<section><h2>Read token</h2><div class="content">
+        <p>This cache only answers requests that carry a read token. Ask its operator for one and add it to <code>/etc/nix/netrc</code>, the file Nix reads by default.</p>
+        ${codeBlock(`machine ${hostname}\nlogin nix\npassword <read-token>`)}
+        <p class="muted">The token is the password. The login name is ignored.</p>
+      </div></section>`;
 }
 
 export function homePage(
@@ -41,98 +51,56 @@ export function homePage(
   readToken?: string,
   r2PublicOrigin?: string,
 ): Response {
-  const workerOrigin = normalizeOrigin(publicOrigin) || DEFAULT_CACHE_ORIGIN;
-  const directR2Origin = !readToken ? normalizeOrigin(r2PublicOrigin) : undefined;
-  const origin = directR2Origin || workerOrigin;
-  const usesDirectR2 = Boolean(directR2Origin);
-  const signingKey = publicSigningKey || `${cacheHost(origin)}:<public-signing-key>`;
-  const publicKey = escapeHtml(signingKey);
-  const footer = productFooter();
-  const readModeDescription = usesDirectR2
-    ? "Anonymous reads use the configured R2 Custom Domain directly, avoiding a Worker request for each download."
-    : readToken
-      ? "Reads use the Worker so it can enforce the configured read token."
-      : "This example uses the Worker URL, which redirects cache reads to R2.";
-  const nixModuleConfig = escapeHtml(`substituters = lib.mkForce [
-  "https://cache.nixos.org"
-  "${origin}"
-];
+  const workerOrigin = normalizeOrigin(publicOrigin) ?? DEFAULT_CACHE_ORIGIN;
+  // A public bucket domain cannot enforce the read token, so it is only advertised without one.
+  const directOrigin = readToken ? undefined : normalizeOrigin(r2PublicOrigin);
+  const origin = directOrigin ?? workerOrigin;
+  const url = new URL(origin);
+  const signingKey = publicSigningKey || `${url.host}:<public-signing-key>`;
+  const accessNote = readToken
+    ? "Reads need a token, which this address checks."
+    : directOrigin
+      ? "No token needed. Downloads come straight from R2 storage."
+      : "No token needed. Downloads are redirected to R2 storage.";
+  const keyNote = publicSigningKey
+    ? "Packages are signed by whoever publishes them, not by this server."
+    : "This deployment has not published its key. Ask its operator for it.";
 
-trusted-public-keys = lib.mkForce [
-  "cache.nixos.org-1:<existing-cache-key>"
-  "${signingKey}"
-];`);
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Nix Cache Worker</title>
-  <style>
-    :root { color-scheme: dark; --bg: #101313; --panel: #171b1b; --panel-2: #1d2423; --line: #303937; --text: #edf3ef; --muted: #9ca9a3; --green: #9de2b5; --green-2: #4fbb7b; --amber: #e8c87f; }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 80% -10%, #244037 0, transparent 42%), var(--bg); color: var(--text); font: 14px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
-    a { color: inherit; }
-    .home-shell { min-height: 100vh; display: flex; flex-direction: column; }
-    .home-nav, .home-main, .site-footer { width: min(1080px, 100%); margin: 0 auto; }
-    .home-nav { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 28px clamp(18px, 4vw, 42px); }
-    .brand { color: var(--green); font-size: 12px; font-weight: 800; letter-spacing: .18em; text-decoration: none; }
-    .admin-link { color: var(--muted); font-size: 12px; text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 7px 11px; transition: color .15s ease, border-color .15s ease, background .15s ease; }
-    .admin-link:hover, .admin-link:focus-visible { color: var(--green); border-color: var(--green-2); background: #193025; outline: none; }
-    .home-main { flex: 1; padding: 54px clamp(18px, 4vw, 42px) 34px; }
-    .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, .8fr); gap: clamp(30px, 7vw, 90px); align-items: center; margin-bottom: 54px; }
-    .eyebrow { color: var(--green); text-transform: uppercase; letter-spacing: .16em; font-size: 11px; font-weight: 750; }
-    h1 { max-width: 680px; margin: 13px 0 16px; font-size: clamp(36px, 6vw, 64px); line-height: 1.03; letter-spacing: -.045em; }
-    .hero-copy { max-width: 620px; color: var(--muted); font-size: 17px; }
-    .hero-copy strong { color: var(--text); font-weight: 650; }
-    .hero-mark { position: relative; min-height: 245px; display: grid; place-items: center; border: 1px solid #355745; border-radius: 28px; background: linear-gradient(145deg, rgba(35, 71, 54, .82), rgba(17, 28, 24, .86)); box-shadow: 0 24px 80px #0004; overflow: hidden; }
-    .hero-mark::before, .hero-mark::after { content: ""; position: absolute; border: 1px solid #5eaa7d55; border-radius: 50%; }
-    .hero-mark::before { width: 230px; height: 230px; }
-    .hero-mark::after { width: 150px; height: 150px; }
-    .mark-core { position: relative; z-index: 1; display: grid; place-items: center; width: 92px; height: 92px; border: 1px solid #b0e9c1; border-radius: 24px; color: #0b1c12; background: var(--green); box-shadow: 0 0 0 13px #9de2b51c, 0 16px 36px #0005; font-size: 34px; font-weight: 850; letter-spacing: -.08em; }
-    .guide { border: 1px solid var(--line); border-radius: 20px; background: rgba(23, 27, 27, .9); overflow: hidden; }
-    .guide-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 24px 26px; border-bottom: 1px solid var(--line); background: linear-gradient(110deg, #1b2923, #171b1b); }
-    h2 { margin: 5px 0 5px; font-size: 23px; letter-spacing: -.02em; }
-    .subtle { color: var(--muted); margin: 0; }
-    .guide-label { flex: 0 0 auto; color: #c7ead1; border: 1px solid #3d7554; border-radius: 999px; padding: 6px 10px; font-size: 11px; white-space: nowrap; }
-    .steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); }
-    .step { min-width: 0; padding: 23px 26px; background: var(--panel); }
-    .step.wide { grid-column: 1 / -1; }
-    .step-index { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #e9fff0; background: #2e6e50; font-size: 12px; font-weight: 800; }
-    .step h3 { display: inline; margin-left: 8px; font-size: 15px; }
-    .step p { color: var(--muted); margin: 10px 0 0 32px; font-size: 12px; }
-    .code-wrap { position: relative; margin: 15px 0 0 32px; }
-    pre { margin: 0; padding: 15px 16px; overflow-x: auto; color: #d8f2df; background: #0c1210; border: 1px solid #2e493d; border-radius: 10px; font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
-    .key-line { margin-top: 15px; padding: 11px 13px; overflow-wrap: anywhere; color: #d8f2df; background: #0c1210; border: 1px solid #2e493d; border-radius: 10px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .note { padding: 18px 26px 21px; color: var(--muted); border-top: 1px solid var(--line); font-size: 12px; }
-    .note strong { color: var(--text); }
-    .site-footer { padding: 0 clamp(18px, 4vw, 42px) 28px; color: #718078; font-size: 11px; letter-spacing: .025em; line-height: 1.4; text-align: center; }
-    .site-footer a { color: #9ab9a4; text-decoration: none; border-bottom: 1px solid transparent; transition: color .15s ease, border-color .15s ease; }
-    .site-footer a:hover, .site-footer a:focus-visible { color: var(--green); border-bottom-color: var(--green-2); outline: none; }
-    @media (max-width: 760px) { .home-nav { padding-top: 20px; } .home-main { padding-top: 28px; } .hero { grid-template-columns: 1fr; margin-bottom: 34px; } .hero-mark { min-height: 180px; } .steps { grid-template-columns: 1fr; } .step.wide { grid-column: auto; } .guide-head { display: block; } .guide-label { display: inline-block; margin-top: 14px; } }
-  </style>
-</head>
-<body>
-  <div class="home-shell">
-    <header class="home-nav"><a class="brand" href="/">NIX CACHE WORKER</a><a class="admin-link" href="/admin">Admin console <span aria-hidden="true">↗</span></a></header>
-    <main class="home-main">
-      <section class="hero">
-        <div><div class="eyebrow">Public Nix binary cache</div><h1>Stop building in production.</h1><p class="hero-copy">Build your Nix artifacts in CI, push them to your cache, and deploy instantly.</p></div>
-        <div class="hero-mark" aria-hidden="true"><div class="mark-core">NIX</div></div>
-      </section>
-      <section class="guide" aria-labelledby="guide-title">
-        <div class="guide-head"><div><div class="eyebrow">Getting started</div><h2 id="guide-title">Add the cache to NixOS or nix-darwin</h2><p class="subtle">Keep your existing cache.nixos.org entry and add this cache alongside it. ${readModeDescription}</p></div><span class="guide-label">Client setup</span></div>
-        <div class="steps">
-          <article class="step wide"><span class="step-index">1</span><h3>Use the full module configuration</h3><p>This example intentionally keeps the official cache and its existing signing key. Replace only the placeholder with the key you already use for cache.nixos.org.</p><div class="code-wrap"><pre>${nixModuleConfig}</pre></div></article>
-          <article class="step"><span class="step-index">2</span><h3>Verify the public key</h3><p>Trust narinfos signed with this public key. The Worker does not sign narinfos:</p><div class="key-line">${publicKey}</div></article>
-          <article class="step"><span class="step-index">3</span><h3>Apply and build normally</h3><p>After deploying the module, continue using your normal Nix commands. Existing substituters remain available.</p></article>
-        </div>
-        <div class="note"><strong>About <code>lib.mkForce</code>:</strong> it makes this module's complete lists authoritative. Keep the official cache entry and its real key in the lists as shown; do not replace them with only the Worker values.</div>
-      </section>
-    </main>
-    ${footer}
-  </div>
-</body>
-</html>`;
-  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+  const body = `  <header class="field">
+    <div class="wrap">
+      <nav class="home-nav"><a class="brand" href="/">Nix Cache Worker</a><a href="/admin">Admin console</a></nav>
+      <div class="home-intro">
+        ${addressHeading(url)}
+        <p>A binary cache for Nix. Add it to your configuration and Nix downloads finished builds from here instead of compiling them.</p>
+        <dl class="facts">
+          ${fact("Substituter", origin, accessNote)}
+          ${fact("Public key", signingKey, keyNote, Boolean(publicSigningKey))}
+        </dl>
+      </div>
+    </div>
+  </header>
+  <main class="wrap guide">
+    <div class="sheet">
+      <section><h2>NixOS and nix-darwin</h2><div class="content">
+        <p>Add this to a module and rebuild. It keeps <code>cache.nixos.org</code> and puts this cache next to it.</p>
+        ${codeBlock(moduleSnippet(origin, signingKey))}
+        <p>Replace <code>&lt;existing-cache-key&gt;</code> with the <code>cache.nixos.org</code> key you already trust.</p>
+        <p class="muted"><code>lib.mkForce</code> makes these lists final. If you use other caches, add them here too.</p>
+      </div></section>
+      ${readToken ? tokenSection(url.hostname) : ""}
+      <section><h2>Check that it works</h2><div class="content">
+        <p>Build as usual. When a path comes from this cache, Nix says so:</p>
+        ${outputBlock(`copying path '/nix/store/…-hello-2.12.1' from '${origin}'...`)}
+        <p class="muted">If Nix skips the cache, compare the public key above with your <code>trusted-public-keys</code>. Paths signed by an unknown key are ignored.</p>
+      </div></section>
+    </div>
+  </main>
+  ${siteFooter()}`;
+
+  return renderPage({
+    title: `${url.host} · Nix binary cache`,
+    styles: [baseStyles, homeStyles],
+    body,
+    scripts: [copyScript],
+  });
 }

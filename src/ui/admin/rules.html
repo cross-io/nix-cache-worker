@@ -1,0 +1,211 @@
+<script>
+  "use strict";
+  // The retention rules view: the list and the editor.
+
+  const TAG_PREFIX = "pkg_tag:";
+  const TAG_CHOICE = "tag";
+  const operators = {
+    equals: ["is", "is not"],
+    starts_with: ["starts with", "does not start with"],
+    ends_with: ["ends with", "does not end with"],
+    contains: ["contains", "does not contain"],
+  };
+  const conditionFields = { pkg_name: "package name", pkg_version: "version name", pkg_tags: "all tags" };
+  const groupFields = { pkg_name: "package", pkg_version: "version", pkg_tags: "tag set" };
+  const actionFields = ["lastN", "durationDays", "capacityVersions"];
+
+  const ruleState = { editingId: null, defaultRetentionDays: null };
+
+  const fieldName = (names, field) => names[field] || "tag " + field.slice(TAG_PREFIX.length);
+
+  function describeScope({ conditions }) {
+    if (!conditions.length) return "Every version";
+    return "Versions where " + conditions.map(({ field, operator, value, negate }) =>
+      fieldName(conditionFields, field) + " " + operators[operator][negate ? 1 : 0] + " “" + value + "”").join(" and ");
+  }
+
+  function describeActions({ groupBy, lastN, durationDays, capacityVersions }) {
+    const group = groupBy.length ? " per " + groupBy.map((field) => fieldName(groupFields, field)).join(" and ") : " overall";
+    return [
+      lastN !== null && "Always keep the newest " + lastN.toLocaleString() + group,
+      durationDays !== null && "Keep " + (lastN === null ? "" : "the others ") + "for " + plural(durationDays, "day"),
+      capacityVersions !== null && "Remove early beyond the newest " + capacityVersions.toLocaleString() + group,
+    ].filter(Boolean);
+  }
+
+  function ruleText(rule) {
+    return [el("p", {}, describeScope(rule)), el("ul", {}, ...describeActions(rule).map((action) => el("li", {}, action)))];
+  }
+
+  function ruleItem(rule) {
+    return el("section", { class: "rule" },
+      el("h2", {}, rule.name),
+      el("div", { class: "rule-text" }, ...ruleText(rule)),
+      el("div", { class: "actions" },
+        linkButton("Edit", () => openRuleForm(rule), { "data-key": "edit:" + rule.id, "aria-label": "Edit " + rule.name }),
+        linkButton("Delete", () => confirmRuleDeletion(rule), {
+          class: "link-button danger", "data-key": "delete:" + rule.id, "aria-label": "Delete " + rule.name,
+        })));
+  }
+
+  function renderRules(rules, defaultRetentionDays) {
+    ruleState.defaultRetentionDays = defaultRetentionDays;
+    $("defaultRetention").textContent = $("retentionSetting").textContent = plural(defaultRetentionDays, "day");
+    rerender($("ruleList"), ...(rules.length
+      ? rules.map(ruleItem)
+      : [el("p", {}, "No rules yet. Every unpinned version is removed after " + plural(defaultRetentionDays, "day") + ".")]));
+  }
+
+  function confirmRuleDeletion(rule) {
+    openDialog({
+      title: "Delete rule " + rule.name + "?",
+      text: "Versions this rule keeps may be removed by the next GC run.",
+      submit: "Delete rule",
+      danger: true,
+      async action() {
+        await api("policies/" + rule.id, { method: "DELETE" });
+        showStatus("Deleted rule " + rule.name + ".");
+        refresh();
+      },
+    });
+  }
+
+  function select(label, options, value) {
+    const control = el("select", { "aria-label": label }, ...options.map(([key, text]) => el("option", { value: key }, text)));
+    control.value = value;
+    return control;
+  }
+
+  /** A field selector with an extra input for the tag key. */
+  function fieldControls(names, field) {
+    const isTag = field.startsWith(TAG_PREFIX);
+    const kind = select("Field", [...Object.entries(names), [TAG_CHOICE, "tag…"]], isTag ? TAG_CHOICE : field);
+    const tagKey = el("input", {
+      class: "tag-key", "aria-label": "Tag key", placeholder: "tag key", required: true, maxlength: 64,
+      pattern: "[A-Za-z0-9._~\\-]+", title: "Letters, digits, and . _ ~ - only", value: isTag ? field.slice(TAG_PREFIX.length) : "",
+    });
+    const update = () => { tagKey.hidden = tagKey.disabled = kind.value !== TAG_CHOICE; };
+    kind.addEventListener("change", update);
+    update();
+    kind.classList.add("field-kind");
+    return [kind, tagKey];
+  }
+
+  function readField(row) {
+    const kind = row.querySelector(".field-kind").value;
+    return kind === TAG_CHOICE ? TAG_PREFIX + row.querySelector(".tag-key").value : kind;
+  }
+
+  /** Appends a removable row. Removing it returns focus to the button that adds rows. */
+  function addRow(listId, addButtonId, controls) {
+    const row = el("div", { class: "row" }, ...controls,
+      linkButton("Remove", () => { row.remove(); $(addButtonId).focus(); updateRuleForm(); }));
+    $(listId).append(row);
+    return row;
+  }
+
+  function addCondition({ field, operator, value, negate }) {
+    const choices = Object.entries(operators).flatMap(([key, labels]) =>
+      labels.map((label, negated) => [JSON.stringify([key, negated === 1]), label]));
+    const comparison = select("Comparison", choices, JSON.stringify([operator, negate]));
+    comparison.classList.add("condition-operator");
+    return addRow("conditions", "addCondition", [
+      ...fieldControls(conditionFields, field),
+      comparison,
+      el("input", { class: "condition-value", "aria-label": "Value", placeholder: "value", maxlength: 256, value }),
+    ]);
+  }
+
+  const addGroupField = (field) => addRow("groupFields", "addGroupField", fieldControls(groupFields, field));
+
+  function readCondition(row) {
+    const [operator, negate] = JSON.parse(row.querySelector(".condition-operator").value);
+    return { field: readField(row), operator, value: row.querySelector(".condition-value").value, negate };
+  }
+
+  function readRule() {
+    const rule = {
+      name: $("ruleName").value,
+      conditions: [...$("conditions").children].map(readCondition),
+      groupBy: [...$("groupFields").children].map(readField),
+    };
+    for (const field of actionFields) {
+      rule[field] = $(field + "Enabled").checked && $(field).value !== "" ? Number($(field).value) : null;
+    }
+    return rule;
+  }
+
+  function updateRuleForm() {
+    const rule = readRule();
+    for (const field of actionFields) $(field).disabled = !$(field + "Enabled").checked;
+    $("noConditions").hidden = rule.conditions.length > 0;
+    $("noGroupFields").hidden = rule.groupBy.length > 0;
+    $("rulePreview").replaceChildren(...ruleText(rule));
+  }
+
+  function showRuleForm(visible) {
+    $("ruleForm").hidden = !visible;
+    $("ruleOverview").hidden = visible;
+  }
+
+  function openRuleForm(rule) {
+    const draft = rule || { name: "", conditions: [], groupBy: ["pkg_name"], lastN: null, durationDays: null, capacityVersions: null };
+    ruleState.editingId = rule?.id ?? null;
+    $("ruleFormTitle").textContent = rule ? "Edit " + rule.name : "New rule";
+    $("saveRule").textContent = rule ? "Save rule" : "Create rule";
+    $("ruleError").textContent = "";
+    $("ruleName").value = draft.name;
+    $("conditions").replaceChildren();
+    $("groupFields").replaceChildren();
+    draft.conditions.forEach(addCondition);
+    draft.groupBy.forEach(addGroupField);
+    for (const field of actionFields) {
+      $(field + "Enabled").checked = draft[field] !== null;
+      $(field).value = draft[field] ?? "";
+    }
+    updateRuleForm();
+    showRuleForm(true);
+    $("ruleName").focus();
+  }
+
+  function closeRuleForm() {
+    const trigger = ruleState.editingId === null ? $("newRule") : $("ruleList").querySelector('[data-key="edit:' + ruleState.editingId + '"]');
+    showRuleForm(false);
+    trigger?.focus();
+  }
+
+  async function saveRule() {
+    const rule = readRule();
+    if (actionFields.every((field) => rule[field] === null)) {
+      $("ruleError").textContent = "Choose at least one setting under “What to keep”.";
+      return;
+    }
+    $("ruleError").textContent = "";
+    try {
+      const isNew = ruleState.editingId === null;
+      await api("policies" + (isNew ? "" : "/" + ruleState.editingId), { method: isNew ? "POST" : "PUT", body: rule });
+      closeRuleForm();
+      showStatus("Saved rule " + rule.name + ".");
+      refresh();
+    } catch (error) {
+      $("ruleError").textContent = error.message;
+    }
+  }
+
+  $("newRule").addEventListener("click", () => openRuleForm(null));
+  $("cancelRule").addEventListener("click", closeRuleForm);
+  $("ruleForm").addEventListener("submit", (event) => { event.preventDefault(); whileBusy($("saveRule"), saveRule); });
+  $("ruleForm").addEventListener("input", updateRuleForm);
+  $("addCondition").addEventListener("click", () => {
+    addCondition({ field: "pkg_name", operator: "equals", value: "", negate: false }).querySelector("select").focus();
+    updateRuleForm();
+  });
+  $("addGroupField").addEventListener("click", () => {
+    addGroupField("pkg_name").querySelector("select").focus();
+    updateRuleForm();
+  });
+  $("durationDaysEnabled").addEventListener("change", () => {
+    if ($("durationDaysEnabled").checked && $("durationDays").value === "") $("durationDays").value = ruleState.defaultRetentionDays;
+    updateRuleForm();
+  });
+</script>

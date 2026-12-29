@@ -1,0 +1,17 @@
+<script>
+  // Copy buttons take their text from data-copy, or from the code sample beside them.
+  for (const button of document.querySelectorAll("[data-copy]")) {
+    const label = button.textContent;
+    button.hidden = !navigator.clipboard;
+    button.addEventListener("click", async () => {
+      const text = button.dataset.copy || button.parentElement.querySelector("pre").textContent;
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Copy failed";
+      }
+    });
+    button.addEventListener("blur", () => { button.textContent = label; });
+  }
+</script>

@@ -101,6 +101,10 @@ Retention and pinning are used only by GC and never affect HTTP response TTLs.
 
 The admin console manages versions, policies, pins, and GC. Deployment values
 are changed with Wrangler and redeployed; there is no settings table or
-settings API. Worker logs emit safe structured `cache_hit`, `cache_miss`,
-`r2_get`, `r2_put`, `bytes_served`, `upload_bytes`, and `auth_failure` events.
+settings API. The home page and the console are rendered by `src/ui`; their
+styles and client scripts are `.html` text modules, which Wrangler bundles
+without a separate build step.
+
+Worker logs emit safe structured `cache_hit`, `cache_miss`, `r2_get`, `r2_put`,
+`bytes_served`, `upload_bytes`, and `auth_failure` events.
 Tokens and raw authorization headers are never logged.

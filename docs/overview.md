@@ -157,12 +157,14 @@ them with Cloudflare Workers' `crypto.subtle.timingSafeEqual()` primitive.
 
 R2 buckets and D1 databases are Worker bindings and must be configured with Wrangler or the Cloudflare Dashboard. The application web console manages runtime policy and package/version metadata; it cannot rewrite Worker bindings or Worker Secrets.
 
-The public home page (`/`) opens with a client configuration guide containing
-the official `cache.nixos.org` entries alongside this cache and the configured
-`NIX_PUBLIC_SIGN_KEY`. When the public key variable is unset, the guide shows a
-placeholder. Whether Nix requires signatures remains a user-side cache
-configuration choice. The authenticated console keeps operational and CI
-publishing instructions at the end of the page; the login page is unchanged.
+The public home page (`/`) leads with the substituter address and the configured
+`NIX_PUBLIC_SIGN_KEY`, followed by a NixOS and nix-darwin module that keeps the
+official `cache.nixos.org` entries alongside this cache. When the public key
+variable is unset, the guide shows a placeholder. When `READ_TOKEN` is
+configured, it also shows the `netrc` entry that clients need. Whether Nix
+requires signatures remains a user-side cache configuration choice. CI
+publishing instructions are in the `Publishing` view of the authenticated
+console.
 
 ## Packages, versions, and files
 
@@ -219,8 +221,9 @@ The console can:
 
 - List packages, expand build versions, and inspect each version's files, tags, object counts, byte sizes, and consistency state.
 - Group versions within each package by their complete tag set with an optional, enabled-by-default display toggle; each tag group can be expanded independently.
+- Show why each version is kept, or how much of its retention is left, and mark versions that the next GC run may remove.
 - Filter by package name, version name, arbitrary tag values, and lifecycle state.
-- Configure the default retention period.
+- Show the deployed default retention period.
 - Configure structured retention rules with visual `where`, `group by`, `lastN`,
   and duration actions. Conditions support package name, package version, all
   tags, and individual tag values with equals, starts-with, ends-with, contains,
@@ -252,9 +255,9 @@ PUT    /api/admin/policies/{policyId}
 DELETE /api/admin/policies/{policyId}
 ```
 
-Version deletion returns `202 Accepted` with a persistent job ID. The console
-starts the first batch immediately and exposes the job status while later
-batches run.
+Version deletion returns `202 Accepted` with a persistent job ID and starts the
+first batch immediately. The console follows the job for a short bounded period
+and reports whether it finished, failed, or continues in the background.
 
 ## Retention, pinning, and garbage collection
 

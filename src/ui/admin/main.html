@@ -1,0 +1,94 @@
+<script>
+  "use strict";
+  // Session start, navigation, and the data every view shares.
+
+  function renderTotals(overview) {
+    const totals = [
+      ["packages", overview.packages.toLocaleString()],
+      ["versions", overview.versions.toLocaleString()],
+      ["pinned", overview.pinnedVersions.toLocaleString()],
+      ["objects", overview.cacheObjects.toLocaleString()],
+      ["indexed", formatBytes(overview.indexedBytes)],
+    ];
+    if (overview.unclassifiedObjects) totals.push(["not in any version", formatBytes(overview.unclassifiedBytes)]);
+    $("totals").replaceChildren(...totals.map(([label, value]) => el("div", {}, el("dt", {}, label), el("dd", {}, value))));
+  }
+
+  const loadSummary = loader(
+    () => Promise.all([api("overview"), api("policies")]),
+    ([overview, rules]) => {
+      renderTotals(overview);
+      renderRules(rules.items, overview.defaultRetentionDays);
+    },
+  );
+
+  /** Reloads every view. Failures are reported in the status bar. */
+  async function refresh() {
+    $("refresh").textContent = "Refreshing…";
+    try {
+      await Promise.all([loadPackages(), loadSummary()]);
+    } catch (error) {
+      showError(error);
+    } finally {
+      $("refresh").textContent = "Refresh";
+    }
+  }
+
+  async function runGc() {
+    try {
+      const { jobId, reused } = await api("gc", { method: "POST" });
+      showStatus(reused ? "GC was already running. Waiting for it…" : "GC is running…");
+      if (await waitForJob(jobId)) {
+        showStatus("GC finished its scan. Deletions may continue in the background.");
+        await refresh();
+      } else {
+        showStatus("GC is still running (job " + jobId + "). Refresh later to see the result.");
+      }
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  /** Shows the view that contains the element named by the URL fragment. */
+  function showView() {
+    const target = $(location.hash.slice(1) || "packages");
+    const view = target?.closest(".view") || $("packages");
+    for (const candidate of document.querySelectorAll(".view")) candidate.hidden = candidate !== view;
+    for (const link of document.querySelectorAll(".console-nav nav a")) {
+      if (link.hash === "#" + view.id) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    if (target && target !== view) target.scrollIntoView();
+    else scrollTo(0, 0);
+  }
+
+  async function signIn(token) {
+    session.token = token;
+    await api("policies"); // The cheapest admin request, used to check the token.
+    session.persist();
+    $("token").value = "";
+    $("login").hidden = true;
+    $("console").hidden = false;
+    showView();
+    refresh();
+  }
+
+  async function submitLogin() {
+    $("loginError").textContent = "";
+    try {
+      await signIn($("token").value.trim());
+    } catch (error) {
+      if (!$("loginError").textContent) $("loginError").textContent = error.message;
+    }
+  }
+
+  $("loginForm").addEventListener("submit", (event) => { event.preventDefault(); whileBusy($("signIn"), submitLogin); });
+  $("signOut").addEventListener("click", () => signOut());
+  $("refresh").addEventListener("click", refresh);
+  $("runGc").addEventListener("click", () => whileBusy($("runGc"), runGc));
+  addEventListener("hashchange", showView);
+
+  const restoredToken = session.restore();
+  if (restoredToken) signIn(restoredToken).catch((error) => { if ($("login").hidden) showLogin(error.message); });
+  else showLogin();
+</script>
