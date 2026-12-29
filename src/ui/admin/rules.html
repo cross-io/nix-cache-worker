@@ -14,7 +14,7 @@
   const groupFields = { pkg_name: "package", pkg_version: "version", pkg_tags: "tag set" };
   const actionFields = ["lastN", "durationDays", "capacityVersions"];
 
-  const ruleState = { editingId: null, defaultRetentionDays: null };
+  const ruleState = { rules: [], editingId: null, defaultRetentionDays: null };
 
   const fieldName = (names, field) => names[field] || "tag " + field.slice(TAG_PREFIX.length);
 
@@ -48,12 +48,20 @@
         })));
   }
 
-  function renderRules(rules, defaultRetentionDays) {
-    ruleState.defaultRetentionDays = defaultRetentionDays;
-    $("defaultRetention").textContent = $("retentionSetting").textContent = plural(defaultRetentionDays, "day");
-    rerender($("ruleList"), ...(rules.length
-      ? rules.map(ruleItem)
-      : [el("p", {}, "No rules yet. Every unpinned version is removed after " + plural(defaultRetentionDays, "day") + ".")]));
+  function renderDefaultRetention(days) {
+    ruleState.defaultRetentionDays = days;
+    $("defaultRetention").textContent = $("retentionSetting").textContent = plural(days, "day");
+  }
+
+  function renderRules(rules) {
+    ruleState.rules = rules;
+    rerender($("ruleList"), ...(rules.length ? rules.map(ruleItem) : [el("p", {}, "No rules yet.")]));
+  }
+
+  /** Shows a confirmed change at once, then reloads what depends on it in the background. */
+  function applyRules(rules) {
+    renderRules(rules);
+    refresh();
   }
 
   function confirmRuleDeletion(rule) {
@@ -64,8 +72,8 @@
       danger: true,
       async action() {
         await api("policies/" + rule.id, { method: "DELETE" });
+        applyRules(ruleState.rules.filter(({ id }) => id !== rule.id));
         showStatus("Deleted rule " + rule.name + ".");
-        refresh();
       },
     });
   }
@@ -169,32 +177,25 @@
   }
 
   function closeRuleForm() {
-    const trigger = ruleState.editingId === null ? $("newRule") : $("ruleList").querySelector('[data-key="edit:' + ruleState.editingId + '"]');
     showRuleForm(false);
-    trigger?.focus();
+    (findByKey("edit:" + ruleState.editingId) || $("newRule")).focus();
   }
 
   async function saveRule() {
     const rule = readRule();
-    if (actionFields.every((field) => rule[field] === null)) {
-      $("ruleError").textContent = "Choose at least one setting under “What to keep”.";
-      return;
-    }
-    $("ruleError").textContent = "";
-    try {
-      const isNew = ruleState.editingId === null;
-      await api("policies" + (isNew ? "" : "/" + ruleState.editingId), { method: isNew ? "POST" : "PUT", body: rule });
-      closeRuleForm();
-      showStatus("Saved rule " + rule.name + ".");
-      refresh();
-    } catch (error) {
-      $("ruleError").textContent = error.message;
-    }
+    if (actionFields.every((field) => rule[field] === null)) throw new Error("Choose at least one setting under “What to keep”.");
+    const { editingId } = ruleState;
+    const saved = editingId === null
+      ? await api("policies", { method: "POST", body: rule })
+      : await api("policies/" + editingId, { method: "PUT", body: rule });
+    applyRules([...ruleState.rules.filter(({ id }) => id !== saved.id), saved].sort((left, right) => left.id - right.id));
+    showStatus("Saved rule " + rule.name + ".");
+    closeRuleForm();
   }
 
   $("newRule").addEventListener("click", () => openRuleForm(null));
   $("cancelRule").addEventListener("click", closeRuleForm);
-  $("ruleForm").addEventListener("submit", (event) => { event.preventDefault(); whileBusy($("saveRule"), saveRule); });
+  onSubmit($("ruleForm"), $("ruleError"), saveRule);
   $("ruleForm").addEventListener("input", updateRuleForm);
   $("addCondition").addEventListener("click", () => {
     addCondition({ field: "pkg_name", operator: "equals", value: "", negate: false }).querySelector("select").focus();

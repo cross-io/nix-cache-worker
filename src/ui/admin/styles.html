@@ -40,7 +40,8 @@
   .lead { max-width: 76ch; margin-bottom: 24px; }
   .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 18px; }
 
-  #packageList[aria-busy] { opacity: .55; }
+  /* Dim only when it takes noticeably long. */
+  #packageList[aria-busy="true"], form[inert] { opacity: .55; transition: opacity .1s .2s; }
 
   .disclosure { display: inline-flex; align-items: baseline; gap: 9px; max-width: 100%; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
   .disclosure::before { content: ""; flex: none; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(-45deg); }

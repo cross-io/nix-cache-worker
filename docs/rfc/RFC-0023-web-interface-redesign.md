@@ -72,14 +72,21 @@ and GC stay visible in every view.
   retention, deleting a version, and deleting a rule use a modal `<dialog>`
   that reports errors in place. Deletion still requires a reason. The console
   then polls the job with the same bounds as manual GC and reports success,
-  failure, or that the job continues in the background.
+  failure, or that the job continues in the background. A version runs one
+  action at a time; its other actions are disabled meanwhile.
 - **Rules.** Rules are described in sentences. In the editor, negation is part
   of the operator (`is`, `is not`), which maps to the existing `operator` and
   `negate` fields.
 - **Feedback.** One status bar stays in view until it is dismissed or replaced.
+  A form cannot be edited, resubmitted, or left while its request is pending. A
+  confirmed change is shown at once from the response, and the data that depends
+  on it reloads in the background, so a slow or failed reload neither blocks the
+  form nor brings back the old state.
 - **Session.** The token stays in `sessionStorage`. A `Sign out` control clears
-  it. A `401` or `403` returns to the login form; other failures no longer
-  discard the token.
+  it. A restored token opens the console frame at once, and the first data
+  requests check it. A `401` or `403` returns to the login form; other failures
+  no longer discard the token. A session ends by reloading the page, so requests
+  that are still running cannot affect the next one.
 
 This supersedes the presentation, but not the data, described in RFC-0007,
 RFC-0008, RFC-0009, RFC-0011, RFC-0013, and RFC-0015: the single-column

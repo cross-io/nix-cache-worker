@@ -4,10 +4,10 @@
 
   function renderTotals(overview) {
     const totals = [
-      ["packages", overview.packages.toLocaleString()],
-      ["versions", overview.versions.toLocaleString()],
+      [pluralNoun(overview.packages, "package"), overview.packages.toLocaleString()],
+      [pluralNoun(overview.versions, "version"), overview.versions.toLocaleString()],
       ["pinned", overview.pinnedVersions.toLocaleString()],
-      ["objects", overview.cacheObjects.toLocaleString()],
+      [pluralNoun(overview.cacheObjects, "object"), overview.cacheObjects.toLocaleString()],
       ["indexed", formatBytes(overview.indexedBytes)],
     ];
     if (overview.unclassifiedObjects) totals.push(["not in any version", formatBytes(overview.unclassifiedBytes)]);
@@ -15,10 +15,12 @@
   }
 
   const loadSummary = loader(
+    $("totals"),
     () => Promise.all([api("overview"), api("policies")]),
     ([overview, rules]) => {
       renderTotals(overview);
-      renderRules(rules.items, overview.defaultRetentionDays);
+      renderDefaultRetention(overview.defaultRetentionDays);
+      renderRules(rules.items);
     },
   );
 
@@ -28,7 +30,7 @@
     try {
       await Promise.all([loadPackages(), loadSummary()]);
     } catch (error) {
-      showError(error);
+      showStatus("Could not refresh. " + error.message, true);
     } finally {
       $("refresh").textContent = "Refresh";
     }
@@ -40,7 +42,7 @@
       showStatus(reused ? "GC was already running. Waiting for it…" : "GC is running…");
       if (await waitForJob(jobId)) {
         showStatus("GC finished its scan. Deletions may continue in the background.");
-        await refresh();
+        refresh();
       } else {
         showStatus("GC is still running (job " + jobId + "). Refresh later to see the result.");
       }
@@ -62,33 +64,33 @@
     else scrollTo(0, 0);
   }
 
-  async function signIn(token) {
-    session.token = token;
-    await api("policies"); // The cheapest admin request, used to check the token.
-    session.persist();
-    $("token").value = "";
+  function showLogin() {
+    $("login").hidden = false;
+    $("loginError").textContent = storage.get(NOTICE_KEY);
+    storage.set(NOTICE_KEY, "");
+    $("token").focus();
+  }
+
+  function openConsole() {
     $("login").hidden = true;
     $("console").hidden = false;
     showView();
     refresh();
   }
 
-  async function submitLogin() {
-    $("loginError").textContent = "";
-    try {
-      await signIn($("token").value.trim());
-    } catch (error) {
-      if (!$("loginError").textContent) $("loginError").textContent = error.message;
-    }
-  }
-
-  $("loginForm").addEventListener("submit", (event) => { event.preventDefault(); whileBusy($("signIn"), submitLogin); });
-  $("signOut").addEventListener("click", () => signOut());
+  onSubmit($("loginForm"), $("loginError"), async () => {
+    token = $("token").value.trim();
+    await api("policies"); // The cheapest admin request, used to check the token.
+    storage.set(TOKEN_KEY, token);
+    $("token").value = "";
+    openConsole();
+  });
+  $("signOut").addEventListener("click", () => endSession());
   $("refresh").addEventListener("click", refresh);
   $("runGc").addEventListener("click", () => whileBusy($("runGc"), runGc));
   addEventListener("hashchange", showView);
 
-  const restoredToken = session.restore();
-  if (restoredToken) signIn(restoredToken).catch((error) => { if ($("login").hidden) showLogin(error.message); });
+  // A restored token opens the empty console at once. Its first requests check the token.
+  if (token) openConsole();
   else showLogin();
 </script>

@@ -20,7 +20,8 @@
     return el("button", { type: "button", class: "link-button", onclick, ...attributes }, label);
   }
 
-  const plural = (count, noun) => count.toLocaleString() + " " + noun + (count === 1 ? "" : "s");
+  const pluralNoun = (count, noun) => noun + (count === 1 ? "" : "s");
+  const plural = (count, noun) => count.toLocaleString() + " " + pluralNoun(count, noun);
 
   function formatBytes(value) {
     const units = ["B", "KB", "MB", "GB", "TB"];
@@ -42,41 +43,34 @@
     return plural(seconds, "second") + " left";
   }
 
-  // The token lives in memory and in this tab's sessionStorage only.
-  const session = {
-    key: "nix-cache-worker.admin-token",
-    token: "",
-    restore() { try { return sessionStorage.getItem(this.key) || ""; } catch { return ""; } },
-    persist() { try { sessionStorage.setItem(this.key, this.token); } catch { /* Storage may be blocked. */ } },
-    clear() { this.token = ""; try { sessionStorage.removeItem(this.key); } catch { /* Storage may be blocked. */ } },
+  // Kept in this tab only. If storage is blocked, the session lasts until the next page load.
+  const TOKEN_KEY = "nix-cache-worker.admin-token";
+  const NOTICE_KEY = "nix-cache-worker.sign-in-notice";
+  const storage = {
+    get(key) { try { return sessionStorage.getItem(key) || ""; } catch { return ""; } },
+    set(key, value) { try { value ? sessionStorage.setItem(key, value) : sessionStorage.removeItem(key); } catch { /* Blocked. */ } },
   };
+  let token = storage.get(TOKEN_KEY);
 
-  function showLogin(message = "") {
-    $("console").hidden = true;
-    $("login").hidden = false;
-    $("loginError").textContent = message;
-    $("token").focus();
+  /** Returns to the login form. Reloading drops the loaded data and all work still in progress. */
+  function endSession(notice = "") {
+    storage.set(TOKEN_KEY, "");
+    storage.set(NOTICE_KEY, notice);
+    location.reload();
   }
 
-  function signOut(message) {
-    session.clear();
-    showStatus("");
-    if ($("dialog").open) $("dialog").close();
-    showLogin(message);
-  }
+  const rejections = { 401: "This token was not accepted.", 403: "This token does not have admin access." };
 
   async function api(path, { method = "GET", body } = {}) {
-    const { token } = session;
     const headers = { Authorization: "Bearer " + token };
     if (body) headers["Content-Type"] = "application/json";
     const response = await fetch("/api/admin/" + path, { method, headers, body: body && JSON.stringify(body) })
       .catch(() => { throw new Error("Could not reach the server."); });
     const data = await response.json().catch(() => null);
     if (response.ok) return data;
-    // Ignore late rejections that belong to an earlier sign-in.
-    if (token === session.token && response.status === 401) signOut("This token was not accepted.");
-    if (token === session.token && response.status === 403) signOut("This token does not have admin access.");
-    throw new Error(data?.error?.message || "The server answered with status " + response.status + ".");
+    const rejection = rejections[response.status];
+    if (rejection && !$("console").hidden) endSession(rejection);
+    throw new Error(rejection || data?.error?.message || "The server answered with status " + response.status + ".");
   }
 
   /** Polls a job for a bounded time. Resolves to false if it is still running after that. */
@@ -98,28 +92,40 @@
 
   const showError = (error) => showStatus(error.message, true);
 
-  /** Combines fetching and rendering so that a slow, older load never replaces a newer one. */
-  function loader(fetchData, render) {
+  /**
+   * Pairs fetching with rendering for one region. Only the latest call has an effect: results
+   * and failures of older calls are dropped. Resolves to whether this call rendered.
+   */
+  function loader(region, fetchData, render) {
     let latest = 0;
     return async () => {
       const current = ++latest;
-      const data = await fetchData();
-      if (current === latest) render(data);
+      region.ariaBusy = "true";
+      try {
+        const data = await fetchData();
+        if (current === latest) render(data);
+        return current === latest;
+      } catch (error) {
+        if (current === latest) throw error;
+        return false;
+      } finally {
+        if (current === latest) region.ariaBusy = "false";
+      }
     };
   }
 
-  /** Replaces rendered content without losing the focused control, matched by its data-key. */
+  // Rendered controls are recreated on every refresh, so focus is restored by data-key.
+  const findByKey = (key) => key && document.querySelector('[data-key="' + CSS.escape(key) + '"]');
+
   function rerender(container, ...content) {
     const key = container.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
     container.replaceChildren(...content);
-    if (key) container.querySelector('[data-key="' + CSS.escape(key) + '"]')?.focus();
+    findByKey(key)?.focus();
   }
-
-  const isBusy = (button) => button.ariaDisabled === "true";
 
   /** Runs one action at a time per button. Unlike `disabled`, this keeps keyboard focus on it. */
   async function whileBusy(button, action) {
-    if (isBusy(button)) return;
+    if (button.ariaDisabled === "true") return;
     button.ariaDisabled = "true";
     try {
       await action();
@@ -128,7 +134,26 @@
     }
   }
 
+  /** Runs `action` on submit. The form cannot be edited, resubmitted, or left until it settles. */
+  function onSubmit(form, errorOutput, action) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const focused = document.activeElement;
+      errorOutput.textContent = "";
+      form.inert = true;
+      try {
+        await action();
+        form.inert = false;
+      } catch (error) {
+        form.inert = false;
+        errorOutput.textContent = error.message;
+        focused.focus();
+      }
+    });
+  }
+
   let dialogAction = null;
+  let dialogOpenerKey; // The data-key of the control that opened the dialog.
 
   /**
    * Asks for confirmation, with an optional input whose attributes are in `field`.
@@ -145,24 +170,31 @@
     $("dialogSubmit").textContent = submit;
     $("dialogSubmit").classList.toggle("danger", danger);
     dialogAction = action;
+    dialogOpenerKey = document.activeElement?.dataset.key;
     $("dialog").showModal();
     $(field ? "dialogInput" : "dialogCancel").focus();
     $("dialogInput").select();
   }
 
-  async function submitDialog() {
-    $("dialogError").textContent = "";
+  // Escape can close any dialog, even one whose action is pending. It is reopened to show the result.
+  function reopenDialog() {
+    if (!$("dialog").open) $("dialog").showModal();
+  }
+
+  onSubmit($("dialogForm"), $("dialogError"), async () => {
     try {
       await dialogAction($("dialogInput").value);
       $("dialog").close();
     } catch (error) {
-      $("dialogError").textContent = error.message;
+      reopenDialog();
+      throw error;
     }
-  }
-
-  $("dialogForm").addEventListener("submit", (event) => { event.preventDefault(); whileBusy($("dialogSubmit"), submitDialog); });
-  // Keep the dialog while its request is pending, so a failure stays visible.
-  $("dialogCancel").addEventListener("click", () => { if (!isBusy($("dialogSubmit"))) $("dialog").close(); });
-  $("dialog").addEventListener("cancel", (event) => { if (isBusy($("dialogSubmit"))) event.preventDefault(); });
+  });
+  $("dialogCancel").addEventListener("click", () => $("dialog").close());
+  $("dialog").addEventListener("close", () => {
+    if ($("dialogForm").inert) return reopenDialog();
+    // Return to the control that opened the dialog, or to the start of the view if it is gone.
+    (findByKey(dialogOpenerKey) || document.querySelector(".view:not([hidden]) :is(input, button)"))?.focus();
+  });
   $("dismissStatus").addEventListener("click", () => showStatus(""));
 </script>

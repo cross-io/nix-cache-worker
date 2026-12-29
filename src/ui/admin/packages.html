@@ -3,12 +3,11 @@
   // The packages view: packages, tag groups, versions, and their files.
 
   const browser = {
-    query: "",
-    offset: 0,
-    page: { items: [], total: 0, offset: 0, limit: 0 },
+    page: { query: "", offset: 0, limit: 0, total: 0, items: [] }, // What is on screen.
+    target: { query: "", offset: 0 }, // What to load next. Becomes the page once it arrives.
     expansion: new Map(), // Explicit open/closed choices by key.
-    files: new Map(), // File lists by version ID, until the next refresh.
-    deleting: new Set(), // Version IDs whose deletion job is being followed.
+    files: new Map(), // Version details, as promises, by version ID. Replaced by each refresh.
+    busy: new Set(), // IDs of versions with a running action.
   };
 
   const versionPath = (version) =>
@@ -18,11 +17,10 @@
   const isExpired = (version) => !isKept(version) && version.retentionRemainingSeconds < 0;
   const isDue = (version) => version.state === "active" && (isExpired(version) || version.capacityExceeded);
 
-  async function fetchPackages() {
-    const page = await api("packages?q=" + encodeURIComponent(browser.query) + "&offset=" + browser.offset);
-    if (page.items.length || browser.offset === 0) return page;
-    browser.offset = 0; // The page emptied, for example after a deletion.
-    return fetchPackages();
+  /** Fetches a page with the query it answers. Falls back to the first page if this one emptied. */
+  async function fetchPackages({ query, offset }) {
+    const page = await api("packages?q=" + encodeURIComponent(query) + "&offset=" + offset);
+    return page.items.length || offset === 0 ? { ...page, query } : fetchPackages({ query, offset: 0 });
   }
 
   /** A button that shows or hides `target` and keeps that choice across refreshes. */
@@ -59,43 +57,70 @@
   }
 
   async function showFiles(version, container) {
+    const { files: cache } = browser;
+    const { versionId } = version;
+    container.replaceChildren(el("span", { class: "muted" }, "Loading files…"));
     try {
-      if (!browser.files.has(version.versionId)) {
-        container.replaceChildren(el("span", { class: "muted" }, "Loading files…"));
-        const details = await api(versionPath(version));
-        browser.files.set(version.versionId, details.files);
-      }
-      const files = browser.files.get(version.versionId);
+      if (!cache.has(versionId)) cache.set(versionId, api(versionPath(version)));
+      const { files } = await cache.get(versionId);
       container.replaceChildren(files.length ? el("ul", {}, ...files.map(fileItem)) : el("span", { class: "muted" }, "No files"));
     } catch (error) {
+      cache.delete(versionId); // Try again when reopened.
       container.replaceChildren(el("span", { class: "danger" }, "Could not load files: " + error.message));
     }
   }
 
-  /** What happens to a version, and why, as [headline, reason, class name]. */
+  /** What happens to a version and why. `share` is the remaining part of a running retention. */
   function retentionSummary(version) {
-    if (version.state === "deleting") return ["Deleting…", ""];
-    if (version.state === "registering") return ["Registering…", ""];
-    if (version.pinned) return ["Kept", "pinned"];
-    if (version.protectedByKeepLatest) return ["Kept", "newest in group"];
+    if (version.state === "deleting") return { headline: "Deleting…" };
+    if (version.state === "registering") return { headline: "Registering…" };
+    if (version.pinned) return { headline: "Kept", reason: "pinned" };
+    if (version.protectedByKeepLatest) return { headline: "Kept", reason: "newest in group" };
     if (isDue(version)) {
-      const cause = !version.capacityExceeded ? "Expired" : isExpired(version) ? "Expired, over capacity" : "Over capacity";
-      return [cause, "due for GC", "danger"];
+      const headline = !version.capacityExceeded ? "Expired" : isExpired(version) ? "Expired, over capacity" : "Over capacity";
+      return { headline, reason: "due for GC", className: "danger" };
     }
+    const seconds = version.retentionRemainingSeconds;
+    if (seconds == null) return { headline: "Not pinned" }; // Just unpinned. The refresh fills in the rest.
     const source = version.retentionDays == null ? "" : ", set on this version";
-    return [formatRemaining(version.retentionRemainingSeconds), "of " + plural(version.effectiveRetentionDays, "day") + source];
+    return {
+      headline: formatRemaining(seconds),
+      reason: "of " + plural(version.effectiveRetentionDays, "day") + source,
+      share: seconds / (version.effectiveRetentionDays * 86400),
+    };
   }
 
   function retentionCell(version) {
-    const [headline, reason, className] = retentionSummary(version);
+    const { headline, reason = "", className, share } = retentionSummary(version);
     const cell = el("td", { class: "retention" }, el("span", { class: className }, headline), " ", el("span", { class: "muted" }, reason));
-    if (version.state === "active" && !isKept(version) && !isDue(version)) {
-      const share = version.retentionRemainingSeconds / (version.effectiveRetentionDays * 86400);
+    if (share !== undefined) {
       const meter = el("span", { class: "meter" });
       meter.style.setProperty("--left", Math.min(100, share * 100) + "%");
       cell.append(meter);
     }
     return cell;
+  }
+
+  /** Shows a confirmed change at once, then reloads what depends on it in the background. */
+  function updateVersion({ versionId }, change) {
+    const version = browser.page.items.flatMap((item) => item.versions).find((candidate) => candidate.versionId === versionId);
+    if (version) Object.assign(version, change);
+    renderPackages();
+    refresh();
+  }
+
+  /** Disables the other actions of a version while one is running. */
+  async function whileVersionBusy({ versionId }, action) {
+    browser.busy.add(versionId);
+    renderPackages();
+    try {
+      await action();
+    } catch (error) {
+      showError(error);
+    } finally {
+      browser.busy.delete(versionId);
+      renderPackages();
+    }
   }
 
   function editRetention(version) {
@@ -106,21 +131,17 @@
       field: { label: "Days to keep", type: "number", min: 0, max: 36500, step: 1, value: version.retentionDays },
       submit: "Save",
       async action(value) {
-        await api(versionPath(version), { method: "PATCH", body: { retentionDays: value === "" ? null : Number(value) } });
+        const body = { retentionDays: value === "" ? null : Number(value) };
+        updateVersion(version, await api(versionPath(version), { method: "PATCH", body }));
         showStatus("Updated retention for " + versionLabel(version) + ".");
-        refresh();
       },
     });
   }
 
   async function togglePin(version) {
-    try {
-      await api(versionPath(version) + "/pin", { method: version.pinned ? "DELETE" : "PUT" });
-      showStatus((version.pinned ? "Unpinned " : "Pinned ") + versionLabel(version) + ".");
-      await refresh();
-    } catch (error) {
-      showError(error);
-    }
+    const { pinned } = await api(versionPath(version) + "/pin", { method: version.pinned ? "DELETE" : "PUT" });
+    updateVersion(version, { pinned });
+    showStatus((pinned ? "Pinned " : "Unpinned ") + versionLabel(version) + ".");
   }
 
   function confirmDeletion(version) {
@@ -136,41 +157,41 @@
           method: "DELETE",
           body: { confirmPackageName: version.packageName, confirmVersionName: version.versionName, reason },
         });
-        followDeletion(version, jobId);
+        updateVersion(version, { state: "deleting" });
+        whileVersionBusy(version, () => followDeletion(version, jobId));
       },
     });
   }
 
   async function followDeletion(version, jobId) {
-    browser.deleting.add(version.versionId);
-    version.state = "deleting";
-    renderPackages();
-    showStatus("Deleting " + versionLabel(version) + "…");
+    const label = versionLabel(version);
+    showStatus("Deleting " + label + "…");
     try {
       const finished = await waitForJob(jobId);
-      showStatus(finished
-        ? "Deleted " + versionLabel(version) + "."
-        : "Still deleting " + versionLabel(version) + " in the background (job " + jobId + ").");
+      showStatus(finished ? "Deleted " + label + "." : "Still deleting " + label + " in the background (job " + jobId + ").");
     } catch (error) {
-      showStatus("Could not finish deleting " + versionLabel(version) + ": " + error.message, true);
+      throw new Error("Could not finish deleting " + label + ": " + error.message);
     } finally {
-      browser.deleting.delete(version.versionId);
       refresh();
     }
   }
 
   function versionActions(version) {
-    if (browser.deleting.has(version.versionId)) return [];
-    const action = (name, label, onclick, className = "") => linkButton(label, onclick, {
+    const busy = browser.busy.has(version.versionId);
+    const action = (name, label, run, className = "") => linkButton(label, (event) => {
+      // A double click must not undo its first click.
+      if (!busy && event.detail < 2) run();
+    }, {
       class: "link-button " + className,
       "data-key": name + ":" + version.versionId,
       "aria-label": label + " " + versionLabel(version),
+      "aria-disabled": String(busy),
     });
     const deletion = action("delete", version.state === "deleting" ? "Retry delete" : "Delete", () => confirmDeletion(version), "danger");
     if (version.state !== "active") return [deletion]; // The API rejects other changes.
     return [
       action("retention", "Retention", () => editRetention(version)),
-      action("pin", version.pinned ? "Unpin" : "Pin", () => togglePin(version)),
+      action("pin", version.pinned ? "Unpin" : "Pin", () => whileVersionBusy(version, () => togglePin(version))),
       deletion,
     ];
   }
@@ -211,7 +232,7 @@
     const heading = disclosure({
       key: JSON.stringify(["group", packageName, group.key]),
       target: rows,
-      open: isOnlyGroup || browser.query !== "",
+      open: isOnlyGroup || browser.page.query !== "",
       content: [el("span", {}, ...tagNodes(group.tags))],
     });
     const count = el("span", { class: "count" }, plural(group.versions.length, "version"));
@@ -235,13 +256,14 @@
     const name = disclosure({
       key: "package:" + item.packageName,
       target: body,
-      open: isOnlyPackage || browser.query !== "",
+      open: isOnlyPackage || browser.page.query !== "",
       content: [item.packageName],
     });
     const due = item.versions.filter(isDue).length;
+    const pinned = item.versions.filter((version) => version.pinned).length;
     const facts = [
-      plural(item.versionCount, browser.query ? "matching version" : "version"),
-      item.pinnedVersionCount ? item.pinnedVersionCount.toLocaleString() + " pinned" : "",
+      plural(item.versionCount, browser.page.query ? "matching version" : "version"),
+      pinned ? pinned.toLocaleString() + " pinned" : "",
       formatBytes(item.bytes),
     ].filter(Boolean).join(" · ");
     return el("section", { class: "package" },
@@ -253,10 +275,10 @@
   }
 
   function renderPackages() {
-    const { items, total, offset, limit } = browser.page;
-    const searching = browser.query !== "";
+    const { query, items, total, offset, limit } = browser.page;
+    const searching = query !== "";
     const empty = searching
-      ? "Nothing matches “" + browser.query + "”."
+      ? "Nothing matches “" + query + "”."
       : "No packages yet. They appear here after the first upload.";
     rerender($("packageList"), ...(items.length
       ? items.map((item) => packageSection(item, total === 1))
@@ -271,31 +293,27 @@
     $("nextPage").ariaDisabled = String(offset + limit >= total);
   }
 
-  const loadPackages = loader(fetchPackages, (page) => {
-    browser.page = page;
-    browser.files.clear();
+  const loadPackages = loader($("packageList"), () => fetchPackages(browser.target), (page) => {
+    if (page.query !== browser.page.query) browser.expansion.clear();
+    browser.page = browser.target = page;
+    browser.files = new Map();
     renderPackages();
   });
 
   async function browse(query, offset) {
-    if (query !== browser.query) browser.expansion.clear();
-    browser.query = query;
-    browser.offset = offset;
+    browser.target = { query, offset };
     $("query").value = query;
-    $("packageList").setAttribute("aria-busy", "true");
     try {
-      await loadPackages();
-      $("packages").scrollIntoView();
+      if (await loadPackages()) $("packages").scrollIntoView();
     } catch (error) {
+      browser.target = browser.page;
       showError(error);
-    } finally {
-      $("packageList").removeAttribute("aria-busy");
     }
   }
 
   function turnPage(direction) {
     const offset = browser.page.offset + direction * browser.page.limit;
-    if (offset >= 0 && offset < browser.page.total) browse(browser.query, offset);
+    if (offset >= 0 && offset < browser.page.total) browse(browser.page.query, offset);
   }
 
   $("searchForm").addEventListener("submit", (event) => { event.preventDefault(); browse($("query").value.trim(), 0); });

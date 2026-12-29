@@ -82,7 +82,7 @@ const ruleEditor = `<form id="ruleForm" hidden>
 const rulesView = `<section class="view" id="policies" hidden>
         <div id="ruleOverview">
           <div class="view-head"><h1>Retention rules</h1><button class="button solid" id="newRule" type="button">New rule</button></div>
-          <p class="lead">Rules decide what automatic GC may remove. If several match a version, the longest duration wins and every limit applies. Pinned versions always stay. Without a matching duration, versions stay for <span id="defaultRetention">the default time</span>.</p>
+          <p class="lead">Rules decide what automatic GC may remove. If several match a version, the longest duration wins and every limit applies. Pinned versions always stay. Versions without their own retention or a matching duration stay for <span id="defaultRetention">the default time</span>.</p>
           <div id="ruleList"><p class="muted">Loading rules…</p></div>
         </div>
         ${ruleEditor}
@@ -120,7 +120,7 @@ function publishingView(origin: string): string {
           <section id="settings"><h2>Deployment settings</h2><div class="content">
             <p>These are Worker variables. Change them in your Wrangler configuration and deploy again.</p>
             <dl class="variables">
-              <div><dt><code>DEFAULT_RETENTION_DAYS</code></dt><dd>Retention without a matching rule. Now <span id="retentionSetting">not loaded</span>.</dd></div>
+              <div><dt><code>DEFAULT_RETENTION_DAYS</code></dt><dd>Retention when neither the version nor a rule sets one. Now <span id="retentionSetting">not loaded</span>.</dd></div>
               <div><dt><code>R2_PUBLIC_URL</code></dt><dd>Optional R2 Custom Domain for anonymous downloads.</dd></div>
               <div><dt><code>NIX_PUBLIC_SIGN_KEY</code></dt><dd>Public key shown on the home page.</dd></div>
               <div><dt><code>DEFAULT_STORE_DIR</code><br><code>DEFAULT_PRIORITY</code><br><code>DEFAULT_WANT_MASS_QUERY</code></dt><dd>Values served in <code>nix-cache-info</code>.</dd></div>
