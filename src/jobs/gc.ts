@@ -1,9 +1,9 @@
 import { DAY_MS, isExpired } from "../domain/retention";
 import type { Bindings } from "../env";
 import { now } from "../storage/db";
+import { OBJECT_PAGE_SIZE } from "../storage/r2";
 import { defaultRetentionDays, loadRetention } from "../storage/retention";
 import { expireVersion } from "./deletion";
-import { OBJECT_PAGE_SIZE } from "./purge";
 
 /**
  * Drops every expired version, oldest first. That never changes the position of

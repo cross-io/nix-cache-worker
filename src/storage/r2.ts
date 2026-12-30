@@ -6,6 +6,9 @@ import { emitMetric } from "../observability";
 import { getObject, upsertObject } from "./db";
 import { createPresignedPut, createPresignedRead, directDownloadTtl, directUploadTtl } from "./presign";
 
+/** The maximum number of keys that one R2 delete() call accepts. */
+export const OBJECT_PAGE_SIZE = 1000;
+
 const WRITE_CLAIM_TTL_MS = 15 * 60_000;
 const WRITE_CLAIM_CLEANUP_INTERVAL_MS = 60_000;
 let lastWriteClaimCleanupAt = 0;

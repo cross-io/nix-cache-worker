@@ -8,6 +8,7 @@ import {
   claimObjectWrite,
   duplicateDecisionByDigest,
   httpMetadataFor,
+  OBJECT_PAGE_SIZE,
   releaseObjectWrite,
   type UploadResult,
 } from "./r2";
@@ -170,20 +171,6 @@ async function markSessionExpired(env: Bindings, id: string): Promise<void> {
   await env.DB.prepare(
     "UPDATE upload_sessions SET status = 'expired', error_code = 'upload_expired', updated_at = ? WHERE id = ? AND status = 'issued'",
   ).bind(now(), id).run();
-}
-
-async function deleteStagingObject(env: Bindings, session: UploadSessionRow): Promise<boolean> {
-  try {
-    await env.CACHE_BUCKET.delete(session.staging_key);
-    return true;
-  } catch (error) {
-    console.error(JSON.stringify({
-      event: "direct_upload_cleanup_error",
-      sessionId: session.id,
-      message: error instanceof Error ? error.message : String(error),
-    }));
-    return false;
-  }
 }
 
 function uploadMismatch(code: string, message: string): AppError {
@@ -369,35 +356,30 @@ export async function completeUploadSession(env: Bindings, id: string): Promise<
   }
 }
 
-export async function cleanupUploadSessions(env: Bindings, limit = 100): Promise<void> {
-  const timestamp = now();
-  const rows = await env.DB.prepare(
-    `SELECT * FROM upload_sessions
-     WHERE status IN ('completed', 'failed', 'expired', 'revoked')
-        OR (status = 'issued' AND expires_at <= ?)
-     ORDER BY updated_at ASC LIMIT ?`,
-  ).bind(timestamp, limit).all<UploadSessionRow>();
-  for (const row of rows.results) {
-    if (row.status !== "issued" && Date.parse(row.expires_at) > Date.now()) continue;
-    if (row.status === "issued") {
-      const owner = await claimObjectWrite(env, row.r2_key);
-      if (!owner) continue;
-      try {
-        const current = await getUploadSession(env, row.id);
-        if (!current || current.status !== "issued" || Date.parse(current.expires_at) > Date.now()) continue;
-        await markSessionExpired(env, row.id);
-        if (await deleteStagingObject(env, current)) {
-          await env.DB.prepare("DELETE FROM upload_sessions WHERE id = ? AND status = 'expired'").bind(row.id).run();
-        }
-      } finally {
-        await releaseObjectWrite(env, row.r2_key, owner);
-      }
-      continue;
+/**
+ * Removes every session whose upload URL has expired, together with its staging
+ * object. Bytes go first, so a failed run leaves the rows for the next one. A
+ * failure is only logged, because the jobs that follow do not depend on it.
+ */
+export async function cleanupUploadSessions(env: Bindings): Promise<void> {
+  try {
+    for (let keys = await expiredStagingKeys(env); keys.length; keys = await expiredStagingKeys(env)) {
+      await env.CACHE_BUCKET.delete(keys);
+      await env.DB.prepare("DELETE FROM upload_sessions WHERE staging_key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(keys)).run();
     }
-    if (await deleteStagingObject(env, row)) {
-      await env.DB.prepare(
-        "DELETE FROM upload_sessions WHERE id = ? AND status IN ('completed', 'failed', 'expired', 'revoked') AND expires_at <= ?",
-      ).bind(row.id, timestamp).run();
-    }
+  } catch (error) {
+    console.error(JSON.stringify({ event: "direct_upload_cleanup_error", message: error instanceof Error ? error.message : String(error) }));
   }
+}
+
+/** Leaves out sessions that are being completed, which hold the claim of their final key. */
+async function expiredStagingKeys(env: Bindings): Promise<string[]> {
+  const page = await env.DB.prepare(
+    `SELECT staging_key FROM upload_sessions
+     WHERE expires_at <= ?1 AND NOT (status = 'issued' AND EXISTS (
+       SELECT 1 FROM write_claims c WHERE c.r2_key = upload_sessions.r2_key AND c.expires_at > ?1
+     ))
+     LIMIT ?2`,
+  ).bind(now(), OBJECT_PAGE_SIZE).all<{ staging_key: string }>();
+  return page.results.map((row) => row.staging_key);
 }

@@ -8,7 +8,7 @@ import { now } from "./storage/db";
 import { cleanupUploadSessions } from "./storage/uploads";
 
 async function scheduleGarbageCollection(env: WorkerEnv): Promise<void> {
-  await cleanupUploadSessions(env, 100);
+  await cleanupUploadSessions(env);
   await cleanupExpiredNarinfoReservations(env);
   await scheduleGcJob(env, "cron", { scheduledAt: now() });
   await runJobs(env);

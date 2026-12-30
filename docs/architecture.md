@@ -66,7 +66,8 @@ NAR payloads use the stateful direct-upload flow:
    checks the final key, then conditionally streams the staging bytes to the
    immutable final NAR key and indexes it in D1.
 4. Completed, failed, expired, and revoked sessions retain their staging object
-   until the session expiry and are then cleaned up by bounded cron work.
+   until the session expiry. The next Cron run removes all expired sessions in
+   pages of 1,000.
 
 Staging keys are never exposed by cache reads and never appear in `objects`.
 A same-content completion retry is idempotent; different final content is an

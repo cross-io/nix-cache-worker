@@ -1,8 +1,6 @@
 import type { Bindings } from "../env";
 import { now } from "../storage/db";
-
-/** The maximum number of keys that one R2 delete() call accepts. */
-export const OBJECT_PAGE_SIZE = 1000;
+import { OBJECT_PAGE_SIZE } from "../storage/r2";
 
 /**
  * Deletes every object in state `deleting`, bytes first and index rows second.

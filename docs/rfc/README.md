@@ -66,3 +66,4 @@ The RFCs currently recorded are:
 - [RFC-0027: console read cost](RFC-0027-console-read-cost.md)
 - [RFC-0028: retention of unclassified objects](RFC-0028-unclassified-object-retention.md)
 - [RFC-0029: list of unfinished jobs](RFC-0029-unfinished-job-list.md)
+- [RFC-0030: set-based upload session cleanup](RFC-0030-upload-session-cleanup.md)

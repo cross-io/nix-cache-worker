@@ -183,7 +183,7 @@ describe("staging direct uploads", () => {
     ).run();
     await testEnv.CACHE_BUCKET.put(stagingKey, "hello");
 
-    await cleanupUploadSessions(testEnv, 100);
+    await cleanupUploadSessions(testEnv);
 
     expect(await testEnv.CACHE_BUCKET.head(stagingKey)).toBeNull();
     expect(await testEnv.DB.prepare("SELECT id FROM upload_sessions WHERE id = ?").bind(sessionId).first()).toBeNull();
