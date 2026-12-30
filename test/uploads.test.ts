@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { claimObjectWrite, releaseObjectWrite } from "../src/storage/r2";
-import { runCron, setupWorker, testEnv, withFailingDelete } from "./helpers";
+import type { Bindings } from "../src/env";
+import { api, runCron, setupWorker, testEnv, uploadNarObject, withFailingDelete } from "./helpers";
 
 setupWorker();
 
@@ -55,5 +56,76 @@ describe("upload session cleanup", () => {
     expect(await testEnv.DB.prepare("SELECT type, status FROM jobs").first()).toEqual({ type: "gc", status: "completed" });
     await runCron();
     expect((await remainingSessions()).rows).not.toContain("retry");
+  });
+});
+
+describe("upload verification", () => {
+  const digestOf = async (text: string): Promise<string> =>
+    [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const complete = (uploadId: string, bindings?: Bindings) => api("POST", `/api/uploads/${uploadId}/complete`, undefined, "write-secret", bindings);
+
+  /** Records the keys that the Worker reads from R2 with get(). */
+  function recordReads(): { reads: string[]; bindings: Bindings } {
+    const reads: string[] = [];
+    const bucket = new Proxy(testEnv.CACHE_BUCKET, {
+      get(target, property) {
+        const value = Reflect.get(target, property);
+        if (property === "get") return (key: string, options?: R2GetOptions) => { reads.push(key); return target.get(key, options); };
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    return { reads, bindings: { ...testEnv, CACHE_BUCKET: bucket } };
+  }
+
+  /** Uploads with the presigned request that the API returned, like a real client. */
+  async function stage(key: string, content: string, declared = content): Promise<{ uploadId: string; stored: Response }> {
+    const { body } = await api("POST", "/api/uploads", { key, size: declared.length, sha256: await digestOf(declared) }, "write-secret");
+    return { uploadId: body.uploadId, stored: await fetch(body.uploadUrl, { method: "PUT", headers: body.uploadHeaders, body: content }) };
+  }
+
+  it("uses the checksum that R2 verified instead of reading the object", async () => {
+    const { uploadId } = await stage("nar/verified.nar", "verified");
+    const { reads, bindings } = recordReads();
+    expect(await complete(uploadId, bindings)).toMatchObject({ status: 201, body: { sha256: await digestOf("verified"), size: 8, duplicate: false } });
+    expect(reads).toEqual([`_nix_uploads/${uploadId}`]);
+    expect((await testEnv.CACHE_BUCKET.head("nar/verified.nar"))?.checksums.toJSON().sha256).toBe(await digestOf("verified"));
+    expect(await complete(uploadId, bindings)).toMatchObject({ status: 200, body: { duplicate: true } });
+    expect(reads).toHaveLength(1);
+  });
+
+  it("rejects content that differs from the declared digest", async () => {
+    const refused = await stage("nar/refused.nar", "tampered", "declared");
+    expect(refused.stored.status).toBe(400);
+    expect((await complete(refused.uploadId)).body.error.code).toBe("upload_not_ready");
+    await testEnv.CACHE_BUCKET.put(`_nix_uploads/${refused.uploadId}`, "tampered", { sha256: await digestOf("tampered") });
+    expect(await complete(refused.uploadId)).toMatchObject({ status: 422, body: { error: { code: "upload_digest_mismatch" } } });
+    expect(await testEnv.CACHE_BUCKET.head("nar/refused.nar")).toBeNull();
+  });
+
+  it("indexes an object whose promotion was interrupted without reading it", async () => {
+    const { uploadId } = await stage("nar/interrupted.nar", "interrupted");
+    await testEnv.CACHE_BUCKET.put("nar/interrupted.nar", "interrupted", { sha256: await digestOf("interrupted") });
+    const { reads, bindings } = recordReads();
+    expect(await complete(uploadId, bindings)).toMatchObject({ status: 200, body: { duplicate: true } });
+    expect(reads).toEqual([]);
+    expect(await testEnv.DB.prepare("SELECT state, sha256 FROM objects WHERE r2_key = 'nar/interrupted.nar'").first())
+      .toEqual({ state: "ready", sha256: await digestOf("interrupted") });
+  });
+
+  it("does not repeat a completion whose object was replaced or removed", async () => {
+    const { uploadId } = await stage("nar/replaced.nar", "original");
+    expect((await complete(uploadId)).status).toBe(201);
+    await testEnv.CACHE_BUCKET.put("nar/replaced.nar", "replaced");
+    expect(await complete(uploadId)).toMatchObject({ status: 409, body: { error: { code: "immutable_conflict" } } });
+    await testEnv.CACHE_BUCKET.delete("nar/replaced.nar");
+    expect(await complete(uploadId)).toMatchObject({ status: 503, body: { error: { code: "upload_object_missing" } } });
+  });
+
+  it("hashes an existing object that has neither an index row nor a checksum", async () => {
+    await testEnv.CACHE_BUCKET.put("nar/unindexed.nar", "unindexed");
+    const declare = (text: string) => digestOf(text).then((sha256) => api("POST", "/api/uploads", { key: "nar/unindexed.nar", size: 9, sha256 }, "write-secret"));
+    expect((await declare("different")).status).toBe(409);
+    expect(await declare("unindexed")).toMatchObject({ status: 200, body: { alreadyExists: true } });
+    expect((await uploadNarObject("nar/unindexed.nar", "unindexed")).response.status).toBe(200);
   });
 });

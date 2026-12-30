@@ -67,3 +67,4 @@ The RFCs currently recorded are:
 - [RFC-0028: retention of unclassified objects](RFC-0028-unclassified-object-retention.md)
 - [RFC-0029: list of unfinished jobs](RFC-0029-unfinished-job-list.md)
 - [RFC-0030: set-based upload session cleanup](RFC-0030-upload-session-cleanup.md)
+- [RFC-0031: verify uploads without hashing them in JavaScript](RFC-0031-upload-verification.md)

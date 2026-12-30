@@ -62,9 +62,11 @@ NAR payloads use the stateful direct-upload flow:
    `_nix_uploads/<uploadId>`.
 2. CI uploads the bytes directly to that random staging key with
    `If-None-Match: *`.
-3. `POST /api/uploads/<uploadId>/complete` reads and hashes the staging object,
-   checks the final key, then conditionally streams the staging bytes to the
-   immutable final NAR key and indexes it in D1.
+3. `POST /api/uploads/<uploadId>/complete` compares the size and the SHA-256 that
+   R2 verified for the staging object with the declared ones, checks the final
+   key, then conditionally streams the staging bytes to the immutable final NAR
+   key and indexes it in D1. The Worker hashes an object only if R2 has no
+   checksum for it.
 4. Completed, failed, expired, and revoked sessions retain their staging object
    until the session expiry. The next Cron run removes all expired sessions in
    pages of 1,000.

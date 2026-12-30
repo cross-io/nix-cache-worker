@@ -1,7 +1,7 @@
 import type { Bindings } from "../env";
 import { AppError } from "../domain/errors";
 import { cacheControlFor, contentTypeFor, type ObjectKind } from "../domain/keys";
-import { hashStream } from "../domain/sha256";
+import { hashStream, toHex } from "../domain/sha256";
 import { emitMetric } from "../observability";
 import { getObject, upsertObject } from "./db";
 import { createPresignedPut, createPresignedRead, directDownloadTtl, directUploadTtl } from "./presign";
@@ -53,52 +53,20 @@ export async function claimObjectWrite(env: Bindings, key: string): Promise<stri
   return result.meta.changes === 1 ? owner : null;
 }
 
-export async function renewObjectWrite(env: Bindings, key: string, owner: string): Promise<void> {
-  const expiresAt = new Date(Date.now() + WRITE_CLAIM_TTL_MS).toISOString();
-  const result = await env.DB.prepare("UPDATE write_claims SET expires_at = ? WHERE r2_key = ? AND owner = ?")
-    .bind(expiresAt, key, owner).run();
-  if (result.meta.changes === 0) throw new AppError("upload_claim_lost", "The upload claim expired or was lost", 409);
-}
-
 export async function releaseObjectWrite(env: Bindings, key: string, owner: string): Promise<void> {
   await env.DB.prepare("DELETE FROM write_claims WHERE r2_key = ? AND owner = ?").bind(key, owner).run();
 }
 
-export function streamWithWriteClaim(
-  env: Bindings,
-  key: string,
-  owner: string,
-  body: ReadableStream<Uint8Array>,
-  length?: number,
-): ReadableStream<Uint8Array> {
-  const reader = body.getReader();
-  let lastRenewedAt = Date.now();
-  const renewing = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const result = await reader.read();
-        if (Date.now() - lastRenewedAt >= WRITE_CLAIM_TTL_MS / 3) {
-          await renewObjectWrite(env, key, owner);
-          lastRenewedAt = Date.now();
-        }
-        if (result.done) {
-          controller.close();
-          return;
-        }
-        controller.enqueue(result.value);
-      } catch (error) {
-        await reader.cancel(error).catch(() => undefined);
-        controller.error(error);
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
-  if (length === undefined) return renewing;
-  const fixed = new FixedLengthStream(length);
-  void renewing.pipeTo(fixed.writable).catch(() => undefined);
-  return fixed.readable;
+/**
+ * Returns the SHA-256 that R2 verified and stored when it received the object.
+ * Only an object without one is read and hashed.
+ */
+export async function objectSha256(env: Bindings, object: R2Object, kind: ObjectKind): Promise<string> {
+  if (object.checksums.sha256) return toHex(object.checksums.sha256);
+  const body = await env.CACHE_BUCKET.get(object.key);
+  emitMetric("r2_get", { key: object.key, kind, operation: "get", status: body ? 200 : 404, bytes: body?.size ?? 0, digest: true });
+  if (!body) throw new AppError("upload_object_missing", "The object could not be read from R2", 503);
+  return (await hashStream(body.body)).sha256;
 }
 
 async function digestExisting(
@@ -107,22 +75,18 @@ async function digestExisting(
   kind: ObjectKind,
   existing: R2Object,
   indexed: Awaited<ReturnType<typeof getObject>>,
-  owner?: string,
 ): Promise<string> {
   if (indexed?.sha256 && indexed.size === existing.size && indexed.state === "ready") return indexed.sha256;
-  const body = await env.CACHE_BUCKET.get(key);
-  emitMetric("r2_get", { key, kind, operation: "get", status: body ? 200 : 404, bytes: body?.size ?? 0, duplicateCheck: true });
-  if (!body?.body) throw new AppError("orphaned_object", "The object exists in R2 but cannot be read for index repair", 503);
-  const digest = await hashStream(owner ? streamWithWriteClaim(env, key, owner, body.body, existing.size) : body.body);
+  const sha256 = await objectSha256(env, existing, kind);
   // A pending narinfo row is a short-lived reference reservation. Do not
   // publish it while comparing a conflicting replay: its caller must be able
   // to roll the reservation back without leaving a live narinfo reference.
   if (indexed?.state !== "pending") {
-    if (!await upsertObject(env, { key, kind: indexed?.kind ?? kind, etag: existing.httpEtag, sha256: digest.sha256, size: existing.size })) {
+    if (!await upsertObject(env, { key, kind: indexed?.kind ?? kind, etag: existing.httpEtag, sha256, size: existing.size })) {
       throw new AppError("object_deleting", "The object is currently being deleted", 409);
     }
   }
-  return digest.sha256;
+  return sha256;
 }
 
 export async function duplicateDecisionByDigest(
@@ -132,10 +96,9 @@ export async function duplicateDecisionByDigest(
   incoming: { sha256: string; size: number },
   existing: R2Object,
   indexed: Awaited<ReturnType<typeof getObject>>,
-  owner?: string,
 ): Promise<UploadResult> {
   if (indexed?.state === "deleting") throw new AppError("object_deleting", "The object is currently being deleted", 409);
-  const existingSha256 = await digestExisting(env, key, kind, existing, indexed, owner);
+  const existingSha256 = await digestExisting(env, key, kind, existing, indexed);
   if (incoming.sha256 !== existingSha256 || incoming.size !== existing.size) {
     throw new AppError("immutable_conflict", "An object with this key already exists with different content", 409);
   }
@@ -193,7 +156,7 @@ export async function putImmutableObject(
       }
       if (!request.body) throw new AppError("empty_body", "PUT requests must contain a body", 400);
       const incoming = await hashStream(request.body);
-      return await duplicateDecisionByDigest(env, key, kind, incoming, existing, indexed, owner);
+      return await duplicateDecisionByDigest(env, key, kind, incoming, existing, indexed);
     }
 
     if (!request.body) throw new AppError("empty_body", "PUT requests must contain a body", 400);
@@ -205,7 +168,7 @@ export async function putImmutableObject(
       // uploads; it avoids coupling an incoming Worker request stream to the
       // R2 binding's conditional write lifetime.
       const body = await request.arrayBuffer();
-      incoming = await hashStream(new Response(body).body);
+      incoming = { sha256: toHex(await crypto.subtle.digest("SHA-256", body)), size: body.byteLength };
       const presigned = await createPresignedPut(env, key, directUploadTtl(env), new Date(), incoming.sha256);
       const response = await fetch(presigned.url, {
         method: "PUT",
@@ -246,7 +209,7 @@ export async function putImmutableObject(
     if (ifNoneMatch && etagMatches(ifNoneMatch, existing.httpEtag)) {
       throw new AppError("precondition_failed", "If-None-Match matches the existing object", 412);
     }
-    return await duplicateDecisionByDigest(env, key, kind, incoming, existing, await getObject(env, key), owner);
+    return await duplicateDecisionByDigest(env, key, kind, incoming, existing, await getObject(env, key));
   } finally {
     await releaseObjectWrite(env, key, owner);
   }

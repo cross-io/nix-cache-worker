@@ -21,7 +21,7 @@ export const testEnv = {
   DIRECT_DOWNLOAD_URL_TTL_SECONDS: "900",
 } as Bindings;
 
-/** Applies the real migrations and serves presigned S3 PUTs from the local R2 binding. */
+/** Applies the real migrations and serves presigned S3 PUTs, including their checksum, from the local R2 binding. */
 export function setupWorker(): void {
   const originalFetch = globalThis.fetch;
   beforeAll(async () => {
@@ -34,8 +34,9 @@ export function setupWorker(): void {
       if (request.headers.get("If-None-Match") === "*" && await testEnv.CACHE_BUCKET.head(key)) {
         return new Response(null, { status: 412 });
       }
-      await testEnv.CACHE_BUCKET.put(key, await request.arrayBuffer());
-      return new Response(null, { status: 201 });
+      const sha256 = Uint8Array.from(atob(request.headers.get("x-amz-checksum-sha256") ?? ""), (character) => character.charCodeAt(0));
+      const stored = await testEnv.CACHE_BUCKET.put(key, await request.arrayBuffer(), { sha256 }).catch(() => null);
+      return new Response(null, { status: stored ? 201 : 400 });
     };
     await applyD1Migrations(testEnv.DB, (env as unknown as { TEST_MIGRATIONS: D1Migration[] }).TEST_MIGRATIONS);
   });
