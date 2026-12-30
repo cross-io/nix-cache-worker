@@ -61,6 +61,9 @@
 
   const rejections = { 401: "This token was not accepted.", 403: "This token does not have admin access." };
 
+  // API errors that the console explains in its own words, by code.
+  const explanations = { policy_name_conflict: "Another rule already has this name. Choose a different one." };
+
   let working = 0;
 
   /** Marks the page as working until `action` settles. */
@@ -86,20 +89,7 @@
     if (response.ok) return data;
     const rejection = rejections[response.status];
     if (rejection && !$("console").hidden) endSession(rejection);
-    throw new Error(rejection || data?.error?.message || "The server answered with status " + response.status + ".");
-  }
-
-  const waitForJob = (jobId) => whileWorking(() => pollJob(jobId));
-
-  /** Polls a job for a bounded time. Resolves to false if it is still running after that. */
-  async function pollJob(jobId) {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      const job = await api("jobs/" + encodeURIComponent(jobId));
-      if (job.status === "completed") return true;
-      if (job.status === "failed") throw new Error(job.last_error || "The job failed.");
-    }
-    return false;
+    throw new Error(rejection || explanations[data?.error?.code] || data?.error?.message || "The server answered with status " + response.status + ".");
   }
 
   function showStatus(message, isError = false) {

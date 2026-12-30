@@ -231,6 +231,7 @@ The console can:
 - Pin and unpin build versions.
 - Immediately delete a build version.
 - Run garbage collection on demand.
+- List unfinished deletion and garbage-collection jobs with the reason of a failure.
 - Inspect unregistered objects and consistency errors.
 
 The console does not expose arbitrary single-object overwrite or destructive
@@ -257,7 +258,8 @@ DELETE /api/admin/policies/{policyId}
 
 Version deletion returns `202 Accepted` with a persistent job ID and starts the
 first batch immediately. The console follows the job for a short bounded period
-and reports whether it finished, failed, or continues in the background.
+and reports whether it finished, failed, or continues in the background. Until a
+job finishes, it is listed in the console's Jobs view.
 
 ## Retention, pinning, and garbage collection
 

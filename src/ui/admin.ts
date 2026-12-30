@@ -1,5 +1,6 @@
 import coreScript from "./admin/core.html";
 import mainScript from "./admin/main.html";
+import jobsScript from "./admin/jobs.html";
 import adminMotion from "./admin/motion.html";
 import packagesScript from "./admin/packages.html";
 import rulesScript from "./admin/rules.html";
@@ -40,7 +41,7 @@ const consoleHeader = `<header class="field">
           <button class="button" id="signOut" type="button">Sign out</button>
         </div>
         <dl id="totals">${totalsPlaceholder}</dl>
-        <nav class="views" aria-label="Console"><a href="#packages">Packages</a><a href="#policies">Retention rules</a><a href="#publishing">Publishing</a></nav>
+        <nav class="views" aria-label="Console"><a href="#packages">Packages</a><a href="#policies">Retention rules</a><a href="#publishing">Publishing</a><a href="#jobs">Jobs <span id="jobCount"></span></a></nav>
       </div>
     </header>`;
 
@@ -99,6 +100,12 @@ const rulesView = `<section class="view" id="policies" hidden>
           <div id="ruleList"><p class="muted">Loading rules…</p></div>
         </div>
         ${ruleEditor}
+      </section>`;
+
+const jobsView = `<section class="view" id="jobs" hidden>
+        <div class="view-head"><h1>Jobs</h1></div>
+        <p class="lead">Jobs remove the files of deleted versions and run GC. They leave this list when they finish. Failed jobs are tried again by <b>Run GC</b> and by every scheduled GC.</p>
+        <div id="jobList"><p class="muted">Loading jobs…</p></div>
       </section>`;
 
 function publishingView(origin: string): string {
@@ -162,6 +169,7 @@ export function adminPage(publicOrigin = DEFAULT_CACHE_ORIGIN): Response {
       ${packagesView}
       ${rulesView}
       ${publishingView(publicOrigin)}
+      ${jobsView}
     </main>
     <div class="status" role="status"><div class="wrap" id="status" hidden><p id="statusText"></p><button class="button" id="dismissStatus" type="button">Dismiss</button></div></div>
   </div>
@@ -172,6 +180,6 @@ export function adminPage(publicOrigin = DEFAULT_CACHE_ORIGIN): Response {
     title: "Admin console · Nix Cache Worker",
     styles: [baseStyles, adminStyles, motionStyles, adminMotion],
     body,
-    scripts: [copyScript, coreScript, packagesScript, rulesScript, mainScript],
+    scripts: [copyScript, coreScript, packagesScript, rulesScript, jobsScript, mainScript],
   });
 }

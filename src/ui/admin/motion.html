@@ -13,7 +13,7 @@
     @supports (anchor-name: --view) {
       .views { position: relative; }
       .views a[aria-current] { anchor-name: --view; border-bottom-color: transparent; }
-      .views::after { content: ""; position: absolute; position-anchor: --view; left: anchor(left); right: anchor(right); bottom: 0; height: 3px; background: currentColor; transition: left var(--calm) var(--settle), right var(--calm) var(--settle); }
+      .views::after { content: ""; position: absolute; position-anchor: --view; left: anchor(left); right: anchor(right); bottom: anchor(bottom); height: 3px; background: currentColor; transition: left var(--calm) var(--settle), right var(--calm) var(--settle); }
     }
     .view, #ruleForm:not([inert]), #ruleOverview { transition: opacity var(--quick); }
     @starting-style { .view, #ruleForm, #ruleOverview { opacity: 0; } }

@@ -77,7 +77,7 @@ Motion has a purpose or is left out:
 | Light passes through the lambdas while the console waits for the server or a job | Shows that work is running; quick requests end before it starts |
 | The navigation marker slides, and views fade in | Shows where the view changed |
 | Opened packages, groups, and files unfold, and retention bars fill | Shows where the content came from |
-| A changed version or rule is highlighted, and `Deleting…` pulses | Shows what changed or is still pending |
+| A changed version or rule is highlighted, and `Running` jobs (RFC-0032) pulse | Shows what changed or is still pending |
 | The dialog and the status bar move in, and a copied value gets a check mark | Draws attention to an answer |
 
 All motion is CSS inside one `prefers-reduced-motion: no-preference` block per
@@ -99,7 +99,7 @@ between the Worker origin and `R2_PUBLIC_URL` is unchanged.
 ### Admin console
 
 The console has three views, selected by the URL fragment: packages, retention
-rules, and publishing. Existing fragments keep working. Cache totals, refresh,
+rules, and publishing. RFC-0032 adds a fourth for unfinished jobs. Existing fragments keep working. Cache totals, refresh,
 and GC stay available in every view.
 
 - **Packages.** Packages, tag groups, and file lists are disclosure buttons
@@ -180,6 +180,7 @@ pagination reload only the package list, because the overview and the rules do
 not depend on them. Interaction, keyboard, theme, and layout checks were run in
 Chrome against local D1 databases with seeded data.
 
-Two existing API behaviors remain visible in the console and are out of scope:
-saving a rule under a name that is already used returns a generic `500`, and
-deleting a version that is stuck in `registering` is rejected with `409`.
+Two API behaviors stayed visible in the console and were out of scope: saving a
+rule under a name that is already used returned a generic `500`, and deleting a
+version that was stuck in `registering` was rejected with `409`. RFC-0032 covers
+the console after both were resolved.

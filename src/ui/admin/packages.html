@@ -15,7 +15,7 @@
   const versionLabel = (version) => version.packageName + " / " + version.versionName;
   const isKept = (version) => version.pinned || version.protectedByKeepLatest;
   const isExpired = (version) => !isKept(version) && version.retentionRemainingSeconds < 0;
-  const isDue = (version) => version.state === "active" && (isExpired(version) || version.capacityExceeded);
+  const isDue = (version) => version.state !== "deleted" && (isExpired(version) || version.capacityExceeded);
 
   /** Fetches a page with the query it answers. Falls back to the first page if this one emptied. */
   async function fetchPackages({ query, offset }) {
@@ -73,8 +73,7 @@
 
   /** What happens to a version and why. `share` is the remaining part of a running retention. */
   function retentionSummary(version) {
-    if (version.state === "deleting") return { headline: "Deleting…", className: "pending" };
-    if (version.state === "registering") return { headline: "Registering…" };
+    if (version.state === "deleted") return { headline: "Deleted" };
     if (version.pinned) return { headline: "Kept", reason: "pinned" };
     if (version.protectedByKeepLatest) return { headline: "Kept", reason: "newest in group" };
     if (isDue(version)) {
@@ -159,22 +158,21 @@
           method: "DELETE",
           body: { confirmPackageName: version.packageName, confirmVersionName: version.versionName, reason },
         });
-        updateVersion(version, { state: "deleting" });
-        whileVersionBusy(version, () => followDeletion(version, jobId));
+        updateVersion(version, { state: "deleted" });
+        followDeletion(version, jobId);
       },
     });
   }
 
+  /** The version is already gone. Its job removes the files that no other version uses. */
   async function followDeletion(version, jobId) {
-    const label = versionLabel(version);
-    showStatus("Deleting " + label + "…");
+    const deleted = "Deleted " + versionLabel(version);
+    showStatus(deleted + ". Removing its files…");
     try {
-      const finished = await waitForJob(jobId);
-      showStatus(finished ? "Deleted " + label + "." : "Still deleting " + label + " in the background (job " + jobId + ").");
+      const finished = await followJob(jobId);
+      showStatus(deleted + (finished ? " and its files." : ". Removing its files takes longer. See Jobs."));
     } catch (error) {
-      throw new Error("Could not finish deleting " + label + ": " + error.message);
-    } finally {
-      refresh();
+      showStatus(deleted + ", but could not finish removing its files: " + error.message, true);
     }
   }
 
@@ -189,12 +187,11 @@
       "aria-label": label + " " + versionLabel(version),
       "aria-disabled": String(busy),
     });
-    const deletion = action("delete", version.state === "deleting" ? "Retry delete" : "Delete", () => confirmDeletion(version), "danger");
-    if (version.state !== "active") return [deletion]; // The API rejects other changes.
+    if (version.state === "deleted") return []; // Shown until the refresh removes it.
     return [
       action("retention", "Retention", () => editRetention(version)),
       action("pin", version.pinned ? "Unpin" : "Pin", () => whileVersionBusy(version, () => togglePin(version))),
-      deletion,
+      action("delete", "Delete", () => confirmDeletion(version), "danger"),
     ];
   }
 

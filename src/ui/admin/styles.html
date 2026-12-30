@@ -27,10 +27,11 @@
   #totals > div { display: flex; flex-direction: column-reverse; }
   #totals dt { color: var(--field-muted); }
   #totals dd { font-size: 30px; line-height: 1.15; font-weight: 720; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
-  .views { display: flex; gap: 26px; }
+  .views { display: flex; flex-wrap: wrap; gap: 0 26px; white-space: nowrap; }
   .views a { padding-block: 11px 8px; border-bottom: 3px solid transparent; text-decoration: none; }
   .views a:hover, .views a[aria-current] { border-bottom-color: currentColor; }
   .views a[aria-current] { font-weight: 650; }
+  .views .danger { color: var(--field-danger); font-weight: 650; }
 
   /* Going to a view, by script or by its fragment, shows the page from the top. */
   .view { padding-block: 30px 24px; scroll-margin-top: 100vh; }
@@ -85,9 +86,11 @@
   .files li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; }
   .files li > :last-child { text-align: right; }
 
-  .rule { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; gap: 8px 40px; padding-block: 18px; border-top: 1px solid var(--line); }
-  .rule:last-child { border-bottom: 1px solid var(--line); }
-  .rule h2 { font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+  .rule, .job { display: grid; gap: 8px 40px; padding-block: 18px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .rule:last-child, .job:last-child { border-bottom: 1px solid var(--line); }
+  .rule h2, .job h2 { font-size: 15px; font-weight: 650; }
+  .rule { grid-template-columns: 220px minmax(0, 1fr) auto; }
+  .job { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
   .rule .actions { gap: 0 16px; align-content: start; }
   .rule-text { overflow-wrap: anywhere; }
   .rule-text ul { margin: 6px 0 0; padding-left: 18px; }
@@ -136,12 +139,13 @@
     td.number::after { content: " " attr(data-unit); }
     .group td { padding-left: 10px; }
     .files > td { padding-left: 15px; }
-    .rule { grid-template-columns: minmax(0, 1fr); }
+    .rule, .job { grid-template-columns: minmax(0, 1fr); }
   }
   @media (max-width: 760px) {
     .masthead .brand { width: 100%; }
     #totals { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; }
     #totals dd { font-size: 24px; }
+    .views { column-gap: 14px; }
     .view-head form { width: 100%; }
     .view-head input[type="search"] { flex: 1; width: auto; }
     .files ul { grid-template-columns: max-content minmax(0, 1fr); gap: 5px 14px; }

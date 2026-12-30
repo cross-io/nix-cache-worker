@@ -61,3 +61,4 @@ The RFCs currently recorded are:
 - [RFC-0021: best-effort read cache rebuild](RFC-0021-best-effort-read-cache-rebuild.md)
 - [RFC-0022: staging direct uploads without tombstones](RFC-0022-staging-direct-uploads-without-tombstones.md)
 - [RFC-0023: web interface redesign](RFC-0023-web-interface-redesign.md)
+- [RFC-0032: unfinished jobs in the console](RFC-0032-unfinished-jobs-in-the-console.md)

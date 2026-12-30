@@ -87,7 +87,7 @@ describe("admin page", () => {
 
   it("contains scripts that parse", async () => {
     const scripts = scriptsOf(await adminPage().text());
-    expect(scripts).toHaveLength(6);
+    expect(scripts).toHaveLength(7);
     for (const script of scripts) expect(() => new Function(script)).not.toThrow();
   });
 });

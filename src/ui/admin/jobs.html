@@ -1,0 +1,68 @@
+<script>
+  "use strict";
+  // The jobs view: deletions and GC runs that have not finished. Also follows a job this page started.
+
+  // An interrupted job is still marked as running, but nothing works on it.
+  const hasFailed = (job) => job.status === "failed" || job.interrupted;
+
+  function jobState(job) {
+    if (hasFailed(job)) return { headline: "Failed", className: "danger" };
+    return job.status === "running" ? { headline: "Running", className: "pending" } : { headline: "Queued" };
+  }
+
+  function jobItem(job) {
+    const { headline, className } = jobState(job);
+    const formatTime = (value) => dateFormat.format(new Date(value));
+    const progress = job.attempts > 0 && " · " + plural(job.attempts, "attempt") + ", last update " + formatTime(job.updatedAt);
+    const reason = job.interrupted ? "The server stopped it before it could report a result." : job.lastError;
+    return el("section", { class: "job" },
+      el("div", {},
+        el("h2", {}, job.type === "gc" ? "GC" : "Delete " + versionLabel(job)),
+        el("p", { class: "muted" }, (job.createdBy === "cron" ? "Scheduled " : "Requested ") + formatTime(job.createdAt))),
+      el("div", {},
+        el("p", {}, el("span", { class: className }, headline), progress && el("span", { class: "muted" }, progress)),
+        reason && el("p", {}, reason)));
+  }
+
+  /**
+   * Fetches all pages, because a failure on a later page counts too. New jobs come first and finished
+   * jobs leave, so the pages may shift in between. With another total a job may be missing, so this
+   * starts over. With the same total the pages can only overlap.
+   */
+  async function fetchJobs() {
+    const { items, total, limit } = await api("jobs");
+    for (let offset = limit; offset < total; offset += limit) {
+      const page = await api("jobs?offset=" + offset);
+      if (page.total !== total) return fetchJobs();
+      items.push(...page.items);
+    }
+    return [...new Map(items.map((job) => [job.id, job])).values()];
+  }
+
+  const loadJobs = loader($("jobList"), fetchJobs, (jobs) => {
+    const failed = jobs.filter(hasFailed).length;
+    $("jobCount").textContent = failed ? failed.toLocaleString() + " failed" : jobs.length ? jobs.length.toLocaleString() : "";
+    $("jobCount").classList.toggle("danger", failed > 0);
+    $("jobList").replaceChildren(...(jobs.length ? jobs.map(jobItem) : [el("p", {}, "No unfinished jobs.")]));
+  });
+
+  /** Polls a job for a bounded time. Resolves to false if it is still running after that. */
+  async function pollJob(jobId) {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const job = await api("jobs/" + encodeURIComponent(jobId));
+      if (job.status === "completed") return true;
+      if (job.status === "failed") throw new Error(job.last_error || "The job failed.");
+    }
+    return false;
+  }
+
+  /** Waits for a job, then reloads what it changed. */
+  async function followJob(jobId) {
+    try {
+      return await whileWorking(() => pollJob(jobId));
+    } finally {
+      refresh();
+    }
+  }
+</script>

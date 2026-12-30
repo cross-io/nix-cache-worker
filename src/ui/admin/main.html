@@ -28,7 +28,7 @@
   async function refresh() {
     $("refresh").textContent = "Refreshing…";
     try {
-      await Promise.all([loadPackages(), loadSummary()]);
+      await Promise.all([loadPackages(), loadSummary(), loadJobs()]);
     } catch (error) {
       showStatus("Could not refresh. " + error.message, true);
     } finally {
@@ -38,16 +38,12 @@
 
   async function runGc() {
     try {
-      const { jobId, reused } = await api("gc", { method: "POST" });
-      showStatus(reused ? "GC was already running. Waiting for it…" : "GC is running…");
-      if (await waitForJob(jobId)) {
-        showStatus("GC finished its scan. Deletions may continue in the background.");
-        refresh();
-      } else {
-        showStatus("GC is still running (job " + jobId + "). Refresh later to see the result.");
-      }
+      const { jobId, status } = await api("gc", { method: "POST" });
+      showStatus(status === "running" ? "GC was already running. Waiting for it…" : "GC is running…");
+      refresh();
+      showStatus(await followJob(jobId) ? "GC finished." : "GC takes longer. See Jobs.");
     } catch (error) {
-      showError(error);
+      showStatus("Could not finish GC: " + error.message, true);
     }
   }
 
