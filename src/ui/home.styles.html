@@ -1,15 +1,11 @@
 <style>
-  .home-nav { display: flex; justify-content: space-between; gap: 20px; padding-block: 20px; }
-  .home-intro { padding-block: clamp(36px, 8vw, 88px) clamp(32px, 5vw, 56px); }
-  .address { max-width: 22ch; font-size: clamp(1.9rem, 6vw, 4rem); line-height: 1.06; font-weight: 700; letter-spacing: -.022em; overflow-wrap: anywhere; }
+  .address { overflow-wrap: anywhere; }
   .address .scheme { display: block; color: var(--field-muted); font-size: .42em; font-weight: 500; letter-spacing: -.01em; line-height: 1.5; }
-  .home-intro > p { max-width: 58ch; margin-top: 18px; font-size: 17px; }
+  .intro { max-width: 54ch; margin-top: 20px; font-size: 17px; }
 
-  .facts { margin-top: clamp(28px, 4vw, 44px); border-top: 1px solid var(--field-muted); }
-  .facts > div { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; gap: 4px 40px; align-items: center; min-height: 58px; padding-block: 11px; border-bottom: 1px solid var(--field-muted); }
+  .facts > div { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; gap: 4px 40px; align-items: center; min-height: 66px; padding-block: 12px; border-top: 1px solid var(--field-line); }
   .facts dt { font-weight: 600; }
   .facts dd { overflow-wrap: anywhere; }
-  .facts .button { border-color: var(--field-ink); background: transparent; color: inherit; }
   .facts small { display: block; color: var(--field-muted); font-size: 13px; }
 
   .guide { padding-block: 16px; }

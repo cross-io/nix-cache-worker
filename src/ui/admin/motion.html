@@ -1,0 +1,46 @@
+<style>
+  /* Motion for the console. It shows what is running, what changed, and where things come from. */
+  @media (prefers-reduced-motion: no-preference) {
+    /* The console has the smaller snowflake. */
+    ::view-transition-old(snowflake) { display: block; }
+    ::view-transition-new(snowflake) { display: none; }
+
+    /* While the console waits for the server, light passes through its snowflake. Quick requests end before it starts. */
+    [data-working] .masthead .snowflake polygon { animation: working calc(4 * var(--calm)) ease-in-out infinite; animation-delay: calc(var(--calm) + var(--arm) * var(--quick)); }
+    @keyframes working { 30% { opacity: .3; } 60% { opacity: 1; } }
+
+    /* The marker slides to the current view. Without anchor positioning it stays a plain border. */
+    @supports (anchor-name: --view) {
+      .views { position: relative; }
+      .views a[aria-current] { anchor-name: --view; border-bottom-color: transparent; }
+      .views::after { content: ""; position: absolute; position-anchor: --view; left: anchor(left); right: anchor(right); bottom: 0; height: 3px; background: currentColor; transition: left var(--calm) var(--settle), right var(--calm) var(--settle); }
+    }
+    .view, #ruleForm:not([inert]), #ruleOverview { transition: opacity var(--quick); }
+    @starting-style { .view, #ruleForm, #ruleOverview { opacity: 0; } }
+
+    #packageList[aria-busy="true"], form[inert] { transition-duration: var(--quick); }
+
+    /* Only what the user opens unfolds. Content that a refresh recreates does not. */
+    .disclosure::before { transition: transform var(--quick); }
+    .revealed { animation: reveal calc(2 * var(--calm)) var(--settle); }
+    .revealed .meter { animation: fill calc(2 * var(--calm)) var(--settle) backwards; }
+    @keyframes reveal { from { opacity: 0; translate: 0 -8px; } }
+    @keyframes fill { from { background-size: 0 100%; } }
+
+    .changed { animation: changed calc(5 * var(--calm)) ease-out var(--age); }
+    @keyframes changed { from { background-color: var(--mark); } }
+    .pending { animation: pending calc(3 * var(--calm)) ease-in-out infinite alternate; }
+    @keyframes pending { to { opacity: .4; } }
+
+    dialog, dialog::backdrop { opacity: 0; transition: opacity var(--quick), translate var(--calm) var(--settle), display var(--quick) allow-discrete, overlay var(--quick) allow-discrete; }
+    dialog { translate: 0 12px; }
+    dialog[open], dialog[open]::backdrop { opacity: 1; translate: none; }
+    @starting-style {
+      dialog[open], dialog[open]::backdrop { opacity: 0; }
+      dialog[open] { translate: 0 12px; }
+    }
+
+    .status > div { transition: translate var(--calm) var(--settle); }
+    @starting-style { .status > div { translate: 0 100%; } }
+  }
+</style>

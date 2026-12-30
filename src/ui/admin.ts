@@ -1,35 +1,44 @@
 import coreScript from "./admin/core.html";
 import mainScript from "./admin/main.html";
+import adminMotion from "./admin/motion.html";
 import packagesScript from "./admin/packages.html";
 import rulesScript from "./admin/rules.html";
 import adminStyles from "./admin/styles.html";
 import baseStyles from "./shared/base.html";
 import copyScript from "./shared/copy.html";
 import { codeBlock, DEFAULT_CACHE_ORIGIN, renderPage, siteFooter } from "./shared/html";
+import motionStyles from "./shared/motion.html";
+import { snowflake } from "./shared/snowflake";
 
-const loginView = `<main class="login" id="login" hidden>
-    <header class="field"><div class="wrap"><a class="brand" href="/">Nix Cache Worker</a></div></header>
-    <form class="wrap" id="loginForm">
-      <h1>Admin console</h1>
-      <label for="token">Admin token</label>
-      <input id="token" type="password" autocomplete="off" required>
-      <p class="danger" id="loginError" role="alert"></p>
-      <button class="button solid" id="signIn" type="submit">Sign in</button>
-      <p class="muted">The token stays in this tab. Closing the tab signs you out.</p>
-    </form>
+const loginView = `<main class="login field" id="login" hidden>
+    <div class="wrap">
+      <nav class="top-nav"><a class="brand" href="/">Nix Cache Worker</a></nav>
+      <div class="hero">
+        <form id="loginForm">
+          <h1>Admin console</h1>
+          <label for="token">Admin token</label>
+          <input id="token" type="password" autocomplete="off" required>
+          <p class="danger" id="loginError" role="alert"></p>
+          <button class="button solid" id="signIn" type="submit">Sign in</button>
+          <p class="muted">The token stays in this tab. Closing the tab signs you out.</p>
+        </form>
+        ${snowflake("assembling")}
+      </div>
+    </div>
   </main>`;
 
 const consoleHeader = `<header class="field">
-      <div class="wrap console-nav">
-        <a class="brand" href="/">Nix Cache Worker</a>
-        <nav aria-label="Console"><a href="#packages">Packages</a><a href="#policies">Retention rules</a><a href="#publishing">Publishing</a></nav>
-        <button class="button" id="signOut" type="button">Sign out</button>
+      <div class="wrap">
+        <div class="masthead">
+          <a class="brand" href="/">${snowflake()}Nix Cache Worker</a>
+          <button class="button" id="refresh" type="button">Refresh</button>
+          <button class="button" id="runGc" type="button">Run GC</button>
+          <button class="button" id="signOut" type="button">Sign out</button>
+        </div>
+        <dl id="totals"></dl>
+        <nav class="views" aria-label="Console"><a href="#packages">Packages</a><a href="#policies">Retention rules</a><a href="#publishing">Publishing</a></nav>
       </div>
-    </header>
-    <div class="wrap overview">
-      <dl id="totals"></dl>
-      <div class="actions"><button class="button" id="refresh" type="button">Refresh</button><button class="button" id="runGc" type="button">Run GC</button></div>
-    </div>`;
+    </header>`;
 
 const packagesView = `<section class="view" id="packages">
         <div class="view-head">
@@ -157,7 +166,7 @@ export function adminPage(publicOrigin = DEFAULT_CACHE_ORIGIN): Response {
 
   return renderPage({
     title: "Admin console · Nix Cache Worker",
-    styles: [baseStyles, adminStyles],
+    styles: [baseStyles, adminStyles, motionStyles, adminMotion],
     body,
     scripts: [copyScript, coreScript, packagesScript, rulesScript, mainScript],
   });

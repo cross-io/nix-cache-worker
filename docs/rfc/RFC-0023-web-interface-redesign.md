@@ -40,11 +40,53 @@ frontend framework, or external asset.
 
 ### Visual system
 
-One flat field of Nix-style ice blue carries the page header. Everything below
-it uses neutral text on a plain background, separated by spacing and thin
-rules rather than nested cards. Red is reserved for versions that the next GC
-run would remove and for destructive actions. The theme follows
+One flat field of ice blue opens every page and carries the Nix snowflake in
+white. On the home and login pages the field is large: a heading on the left,
+the snowflake on the right. In the console it holds the cache totals and the
+view navigation, and the snowflake sits beside the product name. Everything
+below the field uses neutral text on a plain background, separated by spacing
+and thin rules rather than nested cards. Red is reserved for versions that the
+next GC run would remove, destructive actions, and errors. The theme follows
 `prefers-color-scheme`. Only system fonts are used.
+
+### Snowflake
+
+The snowflake is the NixOS logomark by Simon Frankau, Tim Cuthbertson, and
+Daniel Baker, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Its geometry is
+taken from [NixOS/branding](https://github.com/NixOS/branding), which replaced
+the archived `nixos-artwork` repository, and is written as inline SVG in
+`src/ui/shared/snowflake.ts`. Every page credits the authors, links the
+license, states that the logo is animated, and says that this is an
+independent project.
+
+The branding guide shapes its use. It requires at least 24 px of height and
+clear space of a quarter of the height, flat color for the white variant, and
+no rotation, mirroring, cropping, or similarly colored background. The pages
+therefore use the white variant on the blue field, and the blue gradient only
+as the favicon. The snowflake never spins or bleeds off an edge.
+
+### Motion
+
+Motion has a purpose or is left out:
+
+| Motion | Purpose |
+|---|---|
+| On a first visit, six lambdas slide together into the snowflake | Shows what a binary cache does: put together ready-made parts |
+| The snowflake moves between its place on the home or login page and its place in the console | Connects the pages |
+| Light passes through the lambdas while the console waits for the server or a job | Shows that work is running; quick requests end before it starts |
+| The navigation marker slides, and views fade in | Shows where the view changed |
+| Opened packages, groups, and files unfold, and retention bars fill | Shows where the content came from |
+| A changed version or rule is highlighted, and `Deleting…` pulses | Shows what changed or is still pending |
+| The dialog and the status bar move in, and a copied value gets a check mark | Draws attention to an answer |
+
+All motion is CSS inside one `prefers-reduced-motion: no-preference` block per
+style sheet, and uses two shared durations. It never delays an action: controls
+work while something moves. Only the snowflake takes part in a page transition,
+because a browser blocks input to everything that does. Content that a refresh
+recreates or a view shows again does not animate again, and a highlight resumes
+from its age. Page transitions and the sliding marker need recent browsers;
+others change without motion.
 
 ### Home page
 
@@ -58,7 +100,7 @@ between the Worker origin and `R2_PUBLIC_URL` is unchanged.
 
 The console has three views, selected by the URL fragment: packages, retention
 rules, and publishing. Existing fragments keep working. Cache totals, refresh,
-and GC stay visible in every view.
+and GC stay available in every view.
 
 - **Packages.** Packages, tag groups, and file lists are disclosure buttons
   with `aria-expanded`. Expansion and keyboard focus survive a refresh. A
@@ -126,6 +168,8 @@ their fragments keep their addresses.
   scripts parse.
 - Both pages are usable at desktop and phone widths, in both themes, and with
   only a keyboard.
+- Both pages credit the snowflake, and load nothing from other origins.
+- Nothing animates when reduced motion is requested.
 - Empty, long-name, many-version, expired, over-capacity, deleting, and failed
   states are legible.
 

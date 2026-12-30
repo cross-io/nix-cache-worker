@@ -38,14 +38,14 @@
   }
 
   function ruleItem(rule) {
-    return el("section", { class: "rule" },
+    return highlightChange(el("section", { class: "rule" },
       el("h2", {}, rule.name),
       el("div", { class: "rule-text" }, ...ruleText(rule)),
       el("div", { class: "actions" },
         linkButton("Edit", () => openRuleForm(rule), { "data-key": "edit:" + rule.id, "aria-label": "Edit " + rule.name }),
         linkButton("Delete", () => confirmRuleDeletion(rule), {
           class: "link-button danger", "data-key": "delete:" + rule.id, "aria-label": "Delete " + rule.name,
-        })));
+        }))), "rule:" + rule.id);
   }
 
   function renderDefaultRetention(days) {
@@ -188,6 +188,7 @@
     const saved = editingId === null
       ? await api("policies", { method: "POST", body: rule })
       : await api("policies/" + editingId, { method: "PUT", body: rule });
+    changedAt.set("rule:" + saved.id, performance.now());
     applyRules([...ruleState.rules.filter(({ id }) => id !== saved.id), saved].sort((left, right) => left.id - right.id));
     showStatus("Saved rule " + rule.name + ".");
     closeRuleForm();

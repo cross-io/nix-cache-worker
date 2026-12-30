@@ -61,7 +61,23 @@
 
   const rejections = { 401: "This token was not accepted.", 403: "This token does not have admin access." };
 
-  async function api(path, { method = "GET", body } = {}) {
+  let working = 0;
+
+  /** Marks the page as working until `action` settles. */
+  async function whileWorking(action) {
+    working += 1;
+    document.body.toggleAttribute("data-working", true);
+    try {
+      return await action();
+    } finally {
+      working -= 1;
+      document.body.toggleAttribute("data-working", working > 0);
+    }
+  }
+
+  const api = (path, options) => whileWorking(() => request(path, options));
+
+  async function request(path, { method = "GET", body } = {}) {
     const headers = { Authorization: "Bearer " + token };
     if (body) headers["Content-Type"] = "application/json";
     const response = await fetch("/api/admin/" + path, { method, headers, body: body && JSON.stringify(body) })
@@ -73,8 +89,10 @@
     throw new Error(rejection || data?.error?.message || "The server answered with status " + response.status + ".");
   }
 
+  const waitForJob = (jobId) => whileWorking(() => pollJob(jobId));
+
   /** Polls a job for a bounded time. Resolves to false if it is still running after that. */
-  async function waitForJob(jobId) {
+  async function pollJob(jobId) {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       const job = await api("jobs/" + encodeURIComponent(jobId));
@@ -122,6 +140,19 @@
     container.replaceChildren(...content);
     findByKey(key)?.focus();
   }
+
+  // A changed item stays highlighted for a moment. Refreshes recreate it, so the highlight resumes from its age.
+  const changedAt = new Map();
+
+  function highlightChange(node, key) {
+    if (!changedAt.has(key)) return node;
+    node.classList.add("changed");
+    node.style.setProperty("--age", changedAt.get(key) - performance.now() + "ms");
+    return node;
+  }
+
+  // Showing a hidden view again would restart the animations in it, so each of these runs once.
+  document.addEventListener("animationend", (event) => event.target.classList.remove("changed", "revealed"));
 
   /** Runs one action at a time per button. Unlike `disabled`, this keeps keyboard focus on it. */
   async function whileBusy(button, action) {

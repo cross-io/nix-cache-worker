@@ -6,6 +6,24 @@ function scriptsOf(html: string): string[] {
   return [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
 }
 
+describe("both pages", () => {
+  const pages = { home: () => homePage(), admin: () => adminPage() };
+
+  it.each(Object.entries(pages))("%s credits the snowflake and loads nothing from other origins", async (_name, page) => {
+    const html = await page().text();
+    expect(html).toContain("Simon Frankau, Tim Cuthbertson, and Daniel Baker");
+    expect(html).toContain("https://creativecommons.org/licenses/by/4.0/");
+    expect(html).not.toMatch(/\ssrc=|@import|url\(["']?https?:/);
+  });
+
+  it.each(Object.entries(pages))("%s animates only when reduced motion is not requested", async (_name, page) => {
+    const styles = [...(await page().text()).matchAll(/<style>([\s\S]*?)<\/style>/g)].map((match) => match[1]);
+    const motion = /\n  @media \(prefers-reduced-motion: no-preference\) \{\n[\s\S]*?\n  \}\n/g;
+    expect(styles.join("")).toMatch(motion);
+    expect(styles.join("").replace(motion, "")).not.toMatch(/animation|@keyframes|view-transition|transition(?!: \w+ 0s )/);
+  });
+});
+
 describe("home page", () => {
   it("recommends the R2 Custom Domain when reads are anonymous", async () => {
     const response = homePage("", "https://cache.test", "", "https://r2.test");
@@ -69,7 +87,7 @@ describe("admin page", () => {
 
   it("contains scripts that parse", async () => {
     const scripts = scriptsOf(await adminPage().text());
-    expect(scripts).toHaveLength(5);
+    expect(scripts).toHaveLength(6);
     for (const script of scripts) expect(() => new Function(script)).not.toThrow();
   });
 });

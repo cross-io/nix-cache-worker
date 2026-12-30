@@ -34,6 +34,7 @@
     button.addEventListener("click", () => {
       const expanded = target.hidden;
       browser.expansion.set(key, expanded);
+      target.classList.toggle("revealed", expanded);
       apply(expanded);
     });
     apply(browser.expansion.get(key) ?? open);
@@ -72,7 +73,7 @@
 
   /** What happens to a version and why. `share` is the remaining part of a running retention. */
   function retentionSummary(version) {
-    if (version.state === "deleting") return { headline: "Deleting…" };
+    if (version.state === "deleting") return { headline: "Deleting…", className: "pending" };
     if (version.state === "registering") return { headline: "Registering…" };
     if (version.pinned) return { headline: "Kept", reason: "pinned" };
     if (version.protectedByKeepLatest) return { headline: "Kept", reason: "newest in group" };
@@ -105,6 +106,7 @@
   function updateVersion({ versionId }, change) {
     const version = browser.page.items.flatMap((item) => item.versions).find((candidate) => candidate.versionId === versionId);
     if (version) Object.assign(version, change);
+    changedAt.set(versionId, performance.now());
     renderPackages();
     refresh();
   }
@@ -212,7 +214,7 @@
       el("td", { class: "number", "data-unit": "" }, formatBytes(version.bytes)),
       retentionCell(version),
       el("td", {}, el("div", { class: "actions" }, ...versionActions(version))));
-    return [row, fileRow];
+    return [highlightChange(row, version.versionId), fileRow];
   }
 
   function tagGroups(versions) {
@@ -304,7 +306,7 @@
     browser.target = { query, offset };
     $("query").value = query;
     try {
-      if (await loadPackages()) $("packages").scrollIntoView();
+      if (await loadPackages()) $("searchForm").scrollIntoView();
     } catch (error) {
       browser.target = browser.page;
       showError(error);

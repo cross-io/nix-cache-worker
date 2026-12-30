@@ -1,7 +1,9 @@
+import { snowflakeIcon } from "./snowflake";
+
 export const DEFAULT_CACHE_ORIGIN = "https://cache.example.org";
 const REPOSITORY_URL = "https://github.com/ihciah/nix-cache-worker";
-// A plain hexagon in the header color, so pinned tabs stay recognizable.
-const FAVICON = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%233f86b8' d='M8 0l7 4v8l-7 4-7-4V4z'/%3E%3C/svg%3E";
+const BRANDING_URL = "https://github.com/NixOS/branding";
+const CC_BY_URL = "https://creativecommons.org/licenses/by/4.0/";
 
 export type Page = {
   title: string;
@@ -26,12 +28,20 @@ export function outputBlock(output: string): string {
 }
 
 /** Plain-text code with a copy button. Focusable so long lines can be scrolled with the keyboard. */
-export function codeBlock(code: string): string {
-  return `<div class="code"><pre tabindex="0">${escapeHtml(code)}</pre><button class="button" type="button" data-copy hidden>Copy</button></div>`;
+export function codeBlock(code: string, highlights: string[] = []): string {
+  const text = highlights.reduce(
+    (html, value) => html.replaceAll(escapeHtml(value), (match) => `<mark>${match}</mark>`),
+    escapeHtml(code),
+  );
+  return `<div class="code"><pre tabindex="0">${text}</pre><button class="button" type="button" data-copy hidden>Copy</button></div>`;
 }
 
 export function siteFooter(): string {
-  return `<footer class="site-footer">Powered by <a href="${REPOSITORY_URL}" target="_blank" rel="noreferrer">NixCacheWorker</a></footer>`;
+  const link = (url: string, text: string) => `<a href="${url}" target="_blank" rel="noreferrer">${text}</a>`;
+  return `<footer class="site-footer">
+    <p>Powered by ${link(REPOSITORY_URL, "NixCacheWorker")}, an independent project.</p>
+    <p>Snowflake: ${link(BRANDING_URL, "NixOS Logo")} by Simon Frankau, Tim Cuthbertson, and Daniel Baker, ${link(CC_BY_URL, "CC BY 4.0")}, animated.</p>
+  </footer>`;
 }
 
 export function renderPage({ title, styles, body, scripts }: Page): Response {
@@ -41,7 +51,7 @@ export function renderPage({ title, styles, body, scripts }: Page): Response {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(title)}</title>
-  <link rel="icon" href="${FAVICON}">
+  <link rel="icon" href="${snowflakeIcon()}">
 ${styles.join("\n")}
 </head>
 <body>

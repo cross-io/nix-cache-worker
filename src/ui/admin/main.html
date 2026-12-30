@@ -56,12 +56,11 @@
     const target = $(location.hash.slice(1) || "packages");
     const view = target?.closest(".view") || $("packages");
     for (const candidate of document.querySelectorAll(".view")) candidate.hidden = candidate !== view;
-    for (const link of document.querySelectorAll(".console-nav nav a")) {
+    for (const link of document.querySelectorAll(".views a")) {
       if (link.hash === "#" + view.id) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    if (target && target !== view) target.scrollIntoView();
-    else scrollTo(0, 0);
+    (view.contains(target) ? target : view).scrollIntoView();
   }
 
   function showLogin() {
@@ -83,7 +82,8 @@
     await api("policies"); // The cheapest admin request, used to check the token.
     storage.set(TOKEN_KEY, token);
     $("token").value = "";
-    openConsole();
+    if (document.startViewTransition && matchMedia("(prefers-reduced-motion: no-preference)").matches) document.startViewTransition(openConsole);
+    else openConsole();
   });
   $("signOut").addEventListener("click", () => endSession());
   $("refresh").addEventListener("click", refresh);
