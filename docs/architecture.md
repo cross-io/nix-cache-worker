@@ -81,7 +81,7 @@ The bundled `bin/nix-cache-upload` client is the supported publisher.
 ## D1 lifecycle model
 
 D1 holds `objects`, `narinfo_refs`, package/version membership, retention
-policies, jobs, GC snapshots, and audit metadata. Liveness is never stored: a
+policies, jobs, and audit metadata. Liveness is never stored: a
 narinfo is live while `artifact_version_members` contains it, and a NAR is live
 while `narinfo_refs` points to it.
 
@@ -106,6 +106,9 @@ needs an unrevoked upload session, and a narinfo needs its reference row.
 
 Versions are identified by `(package_name, version_name)`; names are opaque.
 Retention and pinning are used only by GC and never affect HTTP response TTLs.
+`src/domain/retention.ts` evaluates all versions against all policies in memory.
+GC and the admin API use the same result, so the console always explains what GC
+will do.
 `DEFAULT_RETENTION_DAYS` is a Worker variable rather than a D1 setting.
 
 ## Admin and observability

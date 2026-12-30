@@ -24,6 +24,29 @@ export type PolicyRow = {
   capacity_versions: number | null;
 };
 
+/** Stored JSON that is invalid becomes null: such conditions match nothing, and such groups have no limits. */
+export type Policy = {
+  id: number;
+  name: string;
+  conditions: RetentionCondition[] | null;
+  groupBy: RetentionField[] | null;
+  lastN: number | null;
+  durationDays: number | null;
+  capacityVersions: number | null;
+};
+
+export function parsePolicy(row: PolicyRow): Policy {
+  return {
+    id: row.id,
+    name: row.name,
+    conditions: parseConditions(row.conditions_json),
+    groupBy: parseGroupBy(row.group_by_json),
+    lastN: row.last_n,
+    durationDays: row.duration_days,
+    capacityVersions: row.capacity_versions,
+  };
+}
+
 export function isRetentionField(value: string): value is RetentionField {
   return RETENTION_BASE_FIELDS.includes(value as RetentionBaseField)
     || /^pkg_tag:[A-Za-z0-9._~-]{1,64}$/.test(value);
@@ -68,24 +91,22 @@ function parseGroupBy(value: string): RetentionField[] | null {
   }
 }
 
-export function policyConditions(policy: PolicyRow): RetentionCondition[] | null {
-  return parseConditions(policy.conditions_json);
-}
-
-export function policyGroupBy(policy: PolicyRow): RetentionField[] | null {
-  return parseGroupBy(policy.group_by_json);
-}
-
 function canonicalTags(tags: Record<string, string>): string {
   return Object.keys(tags).sort().map((key) => `${key}=${tags[key]}`).join(",");
 }
 
-export function retentionFieldValue(row: VersionRow, field: RetentionField): string {
-  if (field === "pkg_name") return row.package_name;
-  if (field === "pkg_version") return row.version_name;
+export type FieldReader = (field: RetentionField) => string;
+
+/** Returns a reader for the policy fields of one version. Tags are parsed only once. */
+export function fieldReader(row: VersionRow): FieldReader {
   const tags = parseTags(row.tags_json);
-  if (field === "pkg_tags") return canonicalTags(tags);
-  return tags[field.slice("pkg_tag:".length)] ?? "";
+  let allTags: string | undefined;
+  return (field) => {
+    if (field === "pkg_name") return row.package_name;
+    if (field === "pkg_version") return row.version_name;
+    if (field === "pkg_tags") return allTags ??= canonicalTags(tags);
+    return tags[field.slice("pkg_tag:".length)] ?? "";
+  };
 }
 
 function conditionMatches(value: string, condition: RetentionCondition): boolean {
@@ -107,40 +128,6 @@ function conditionMatches(value: string, condition: RetentionCondition): boolean
   return condition.negate ? !matched : matched;
 }
 
-export function matchesPolicy(row: VersionRow, policy: PolicyRow): boolean {
-  const conditions = policyConditions(policy);
-  if (!conditions) return false;
-  return conditions.every((condition) => conditionMatches(retentionFieldValue(row, condition.field), condition));
-}
-
-export function matchingPolicies(row: VersionRow, policies: PolicyRow[]): PolicyRow[] {
-  return policies.filter((policy) => matchesPolicy(row, policy));
-}
-
-export function effectiveRetentionDays(row: VersionRow, policies: PolicyRow[], fallback: number): number {
-  if (row.retention_days !== null) return row.retention_days;
-  const values = matchingPolicies(row, policies)
-    .map((policy) => policy.duration_days)
-    .filter((value): value is number => value !== null);
-  return values.length ? Math.max(...values) : fallback;
-}
-
-export function groupKey(row: VersionRow, fields: RetentionField[]): string {
-  return JSON.stringify(fields.map((field) => [field, retentionFieldValue(row, field)]));
-}
-
-function newestFirst(rows: VersionRow[]): VersionRow[] {
-  return [...rows].sort((left, right) => right.registered_at.localeCompare(left.registered_at));
-}
-
-export function isProtectedByKeepLatest(row: VersionRow, versions: VersionRow[], policies: PolicyRow[]): boolean {
-  for (const policy of matchingPolicies(row, policies)) {
-    const count = policy.last_n ?? 0;
-    const fields = policyGroupBy(policy);
-    if (count <= 0 || !fields) continue;
-    const rowGroup = groupKey(row, fields);
-    const candidates = newestFirst(versions.filter((candidate) => matchesPolicy(candidate, policy) && groupKey(candidate, fields) === rowGroup));
-    if (candidates.slice(0, count).some((candidate) => candidate.version_id === row.version_id)) return true;
-  }
-  return false;
+export function matchesPolicy(read: FieldReader, policy: Policy): boolean {
+  return policy.conditions?.every((condition) => conditionMatches(read(condition.field), condition)) ?? false;
 }

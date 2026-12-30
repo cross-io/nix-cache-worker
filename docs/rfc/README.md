@@ -62,3 +62,4 @@ The RFCs currently recorded are:
 - [RFC-0022: staging direct uploads without tombstones](RFC-0022-staging-direct-uploads-without-tombstones.md)
 - [RFC-0024: set-based version deletion](RFC-0024-set-based-version-deletion.md)
 - [RFC-0025: atomic version registration](RFC-0025-atomic-version-registration.md)
+- [RFC-0026: shared retention evaluation](RFC-0026-shared-retention-evaluation.md)

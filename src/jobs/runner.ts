@@ -1,5 +1,5 @@
 import type { Bindings } from "../env";
-import { processGc } from "./gc";
+import { dropExpiredVersions } from "./gc";
 import { claimJob, setJobStatus, type JobRow } from "./jobs";
 import { purgeDeletingObjects } from "./purge";
 
@@ -16,9 +16,9 @@ export async function runJobs(env: Bindings): Promise<void> {
 async function runJob(env: Bindings, job: JobRow): Promise<boolean> {
   try {
     // A deletion job has already dropped its version, so only the purge is left.
-    const finished = job.type === "gc" ? await processGc(env, job) : true;
-    if (finished) await purgeDeletingObjects(env);
-    await setJobStatus(env, job.id, finished ? "completed" : "queued");
+    if (job.type === "gc") await dropExpiredVersions(env);
+    await purgeDeletingObjects(env);
+    await setJobStatus(env, job.id, "completed");
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

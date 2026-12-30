@@ -67,6 +67,6 @@ export async function claimJob(env: Bindings): Promise<JobRow | null> {
   ).bind(now(), staleBefore).first<JobRow>();
 }
 
-export async function setJobStatus(env: Bindings, id: string, status: JobRow["status"], lastError: string | null = null): Promise<void> {
+export async function setJobStatus(env: Bindings, id: string, status: "completed" | "failed", lastError: string | null = null): Promise<void> {
   await env.DB.prepare("UPDATE jobs SET status = ?, last_error = ?, updated_at = ? WHERE id = ?").bind(status, lastError, now(), id).run();
 }
