@@ -157,22 +157,24 @@ async function discardCreatedObject(env: Bindings, key: string, kind: ObjectKind
 /**
  * Write once to the final key. The normal path is one conditional R2 PUT and
  * one D1 upsert. Only a conditional race or an idempotent replay needs a
- * follow-up HEAD/GET to compare the immutable bytes.
+ * follow-up HEAD/GET to compare the immutable bytes. `reserve` runs while the
+ * write claim is held, so a reservation always belongs to the current writer.
  */
 export async function putImmutableObject(
   env: Bindings,
   key: string,
   kind: ObjectKind,
   request: Request,
-  options: { allowPending?: boolean } = {},
+  options: { reserve?: () => Promise<void> } = {},
 ): Promise<UploadResult> {
   const owner = await claimObjectWrite(env, key);
   if (!owner) throw new AppError("upload_in_progress", "Another upload for this object is in progress", 409);
   try {
+    await options.reserve?.();
     const indexed = await getObject(env, key);
     if (indexed && indexed.kind !== kind) throw new AppError("immutable_conflict", "An object with this key already exists with a different kind", 409);
     if (indexed?.state === "deleting") throw new AppError("object_deleting", "The object is currently being deleted", 409);
-    if (indexed?.state === "pending" && !options.allowPending) {
+    if (indexed?.state === "pending" && !options.reserve) {
       throw new AppError("object_uploading", "The object is currently being uploaded", 409);
     }
 
@@ -188,7 +190,7 @@ export async function putImmutableObject(
       }
       if (!request.body) throw new AppError("empty_body", "PUT requests must contain a body", 400);
       const incoming = await hashStream(request.body);
-      return duplicateDecisionByDigest(env, key, kind, incoming, existing, indexed, owner);
+      return await duplicateDecisionByDigest(env, key, kind, incoming, existing, indexed, owner);
     }
 
     if (!request.body) throw new AppError("empty_body", "PUT requests must contain a body", 400);
@@ -241,7 +243,7 @@ export async function putImmutableObject(
     if (ifNoneMatch && etagMatches(ifNoneMatch, existing.httpEtag)) {
       throw new AppError("precondition_failed", "If-None-Match matches the existing object", 412);
     }
-    return duplicateDecisionByDigest(env, key, kind, incoming, existing, await getObject(env, key), owner);
+    return await duplicateDecisionByDigest(env, key, kind, incoming, existing, await getObject(env, key), owner);
   } finally {
     await releaseObjectWrite(env, key, owner);
   }

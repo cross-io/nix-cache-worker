@@ -12,43 +12,38 @@ export const narinfoRoutes = new Hono<AppEnv>();
 
 const RESERVATION_GRACE_MS = 15 * 60_000;
 
-async function reserveNarinfoReference(c: Context<AppEnv>, key: string, narKey: string, storePath: string): Promise<void> {
+/**
+ * Reserves the narinfo key and its NAR reference before any bytes are written.
+ * Repeating a pending reservation renews its lease, so the cleanup below cannot
+ * reclaim it during a retry.
+ */
+async function reserveNarinfoReference(env: AppEnv["Bindings"], key: string, narKey: string, storePath: string): Promise<void> {
   const timestamp = now();
-  const transaction = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT OR IGNORE INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state, narinfo_ref_count, version_member_count)
-       VALUES (?, 'narinfo', '', NULL, 0, ?, 'pending', 0, 0)`,
-    ).bind(key, timestamp),
-    c.env.DB.prepare(
+  const [, , reserved] = await env.DB.batch<{ state: string; nar_key: string | null }>([
+    env.DB.prepare(
+      `INSERT INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state)
+       SELECT ?1, 'narinfo', '', NULL, 0, ?3, 'pending'
+       WHERE EXISTS (SELECT 1 FROM objects WHERE r2_key = ?2 AND kind = 'nar' AND state = 'ready')
+       ON CONFLICT(r2_key) DO UPDATE SET uploaded_at = excluded.uploaded_at
+       WHERE objects.state = 'pending'
+         AND EXISTS (SELECT 1 FROM narinfo_refs WHERE narinfo_key = ?1 AND nar_key = ?2)`,
+    ).bind(key, narKey, timestamp),
+    env.DB.prepare(
       `INSERT INTO narinfo_refs (narinfo_key, nar_key, store_path, created_at)
-       SELECT ?, ?, ?, ?
-       WHERE EXISTS (SELECT 1 FROM objects WHERE r2_key = ? AND kind = 'nar' AND state = 'ready')
-         AND EXISTS (SELECT 1 FROM objects WHERE r2_key = ? AND kind = 'narinfo' AND state IN ('pending', 'ready'))
+       SELECT ?1, ?2, ?3, ?4
+       WHERE EXISTS (SELECT 1 FROM objects WHERE r2_key = ?2 AND kind = 'nar' AND state = 'ready')
+         AND EXISTS (SELECT 1 FROM objects WHERE r2_key = ?1 AND kind = 'narinfo' AND state IN ('pending', 'ready'))
        ON CONFLICT(narinfo_key) DO NOTHING`,
-    ).bind(key, narKey, storePath, timestamp, narKey, key),
-    c.env.DB.prepare(
-      `UPDATE objects SET narinfo_ref_count = narinfo_ref_count + 1
-       WHERE r2_key = ? AND kind = 'nar' AND state = 'ready' AND changes() = 1`,
-    ).bind(narKey),
+    ).bind(key, narKey, storePath, timestamp),
+    env.DB.prepare(
+      "SELECT o.state, r.nar_key FROM objects o LEFT JOIN narinfo_refs r ON r.narinfo_key = o.r2_key WHERE o.r2_key = ?",
+    ).bind(key),
   ]);
-  if ((transaction[1]?.meta.changes ?? 0) === 1) {
-    if ((transaction[2]?.meta.changes ?? 0) !== 1) throw new AppError("narinfo_reference_failed", "The NAR reference counter could not be updated", 409);
-    return;
-  }
-  const existingRef = await c.env.DB.prepare("SELECT nar_key FROM narinfo_refs WHERE narinfo_key = ?").bind(key).first<{ nar_key: string }>();
-  if (!existingRef || existingRef.nar_key !== narKey) {
-    await c.env.DB.prepare(
-      "DELETE FROM objects WHERE r2_key = ? AND state = 'pending' AND NOT EXISTS (SELECT 1 FROM narinfo_refs WHERE narinfo_key = ?)",
-    ).bind(key, key).run();
+  const reservation = reserved.results[0];
+  if (reservation?.state === "deleting") throw new AppError("object_deleting", "The object is currently being deleted", 409);
+  if (reservation?.nar_key !== narKey) {
     throw new AppError("missing_nar_dependency", "The narinfo references a missing or deleting NAR", 424, { narKey });
   }
-  // Retrying a pending request renews its lease before it touches R2. The
-  // cleanup batch compares this timestamp, so it cannot reclaim a live retry.
-  await c.env.DB.prepare(
-    `UPDATE objects SET uploaded_at = ?
-     WHERE r2_key = ? AND state = 'pending'
-       AND EXISTS (SELECT 1 FROM narinfo_refs WHERE narinfo_key = ? AND nar_key = ?)`,
-  ).bind(timestamp, key, key, narKey).run();
 }
 
 /**
@@ -85,14 +80,14 @@ export async function cleanupExpiredNarinfoReservations(env: AppEnv["Bindings"])
         // A terminated worker may have stored R2 bytes before it could finish
         // D1 indexing. Publish only bytes that prove they use the reservation's
         // still-ready NAR; unknown final-key bytes remain unindexed.
-        if (!await upsertObject(env, {
+        await upsertObject(env, {
           key: reservation.narinfo_key,
           kind: "narinfo",
           etag: object.httpEtag,
           sha256: null,
           size: object.size,
           state: "ready",
-        })) continue;
+        });
         continue;
       }
     }
@@ -106,13 +101,6 @@ async function discardExpiredNarinfoReservation(
   cutoff: string,
 ): Promise<void> {
   await env.DB.batch([
-    env.DB.prepare(
-      `UPDATE objects SET narinfo_ref_count = MAX(0, narinfo_ref_count - 1)
-       WHERE r2_key = ? AND kind = 'nar' AND EXISTS (
-         SELECT 1 FROM narinfo_refs r JOIN objects ni ON ni.r2_key = r.narinfo_key
-         WHERE r.narinfo_key = ? AND r.nar_key = ? AND ni.state = 'pending' AND ni.uploaded_at < ?
-       )`,
-    ).bind(reservation.nar_key, reservation.narinfo_key, reservation.nar_key, cutoff),
     env.DB.prepare(
       `DELETE FROM narinfo_refs WHERE narinfo_key = ? AND nar_key = ?
        AND EXISTS (SELECT 1 FROM objects WHERE r2_key = ? AND state = 'pending' AND uploaded_at < ?)`,
@@ -128,13 +116,14 @@ export async function handleNarinfoPut(c: Context<AppEnv>): Promise<Response> {
   if (kindForKey(key) !== "narinfo") throw new AppError("invalid_path", "The narinfo route only accepts .narinfo objects", 404);
   const body = await c.req.text();
   const parsed = parseNarInfo(body);
-  await reserveNarinfoReference(c, key, parsed.narKey, parsed.storePath);
-  const narObject = await c.env.CACHE_BUCKET.head(parsed.narKey);
-  if (!narObject) {
-    throw new AppError("missing_nar_dependency", "The narinfo references a missing NAR", 424, { narKey: parsed.narKey });
-  }
+  const reserve = async (): Promise<void> => {
+    await reserveNarinfoReference(c.env, key, parsed.narKey, parsed.storePath);
+    if (!await c.env.CACHE_BUCKET.head(parsed.narKey)) {
+      throw new AppError("missing_nar_dependency", "The narinfo references a missing NAR", 424, { narKey: parsed.narKey });
+    }
+  };
   const request = new Request(c.req.url, { method: "PUT", headers: c.req.raw.headers, body });
-  const result = await putImmutableObject(c.env, key, "narinfo", request, { allowPending: true });
+  const result = await putImmutableObject(c.env, key, "narinfo", request, { reserve });
   return new Response(null, { status: result.duplicate ? 204 : 201, headers: { ETag: result.object.httpEtag } });
 }
 

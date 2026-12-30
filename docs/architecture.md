@@ -75,23 +75,30 @@ Final-key key reuse is allowed after the R2 object and D1 row have been removed.
 
 NAR `PUT /nar/*` is deliberately rejected with `405 direct_upload_required`.
 Narinfo PUT remains a Worker operation because it must parse the referenced NAR
-and atomically maintain `narinfo_refs` and `narinfo_ref_count`.
+and reserve its row in `narinfo_refs` before any bytes are written.
 The bundled `bin/nix-cache-upload` client is the supported publisher.
 
 ## D1 lifecycle model
 
-The single migration creates `objects`, `narinfo_refs`, package/version
-membership, retention policies, jobs, `job_object_items`, GC snapshots, and
-audit metadata. `objects` stores both `narinfo_ref_count` and
-`version_member_count`, so GC does not need a per-object `COUNT(*)` scan.
+D1 holds `objects`, `narinfo_refs`, package/version membership, retention
+policies, jobs, GC snapshots, and audit metadata. Liveness is never stored: a
+narinfo is live while `artifact_version_members` contains it, and a NAR is live
+while `narinfo_refs` points to it.
 
-Membership changes and counter changes use the same D1 batch. A NAR can enter
-the deletion state only while it is ready and `narinfo_ref_count = 0`. The
-deletion job obtains the same short-lived write claim used by upload completion,
-revokes issued upload sessions for the key, deletes R2, and then deletes the D1
-object row. There is no tombstone and the final key may be reused after
-cleanup. If a job is interrupted, the deleting row and job item remain
-retryable.
+Dropping a version is one D1 batch. It marks the narinfos that no other version
+contains as `deleting`, removes the version, and writes the audit row. The purge
+then works through all `deleting` rows in pages of 1,000 keys, the maximum for
+one R2 `delete()` call: it deletes the narinfo bytes, then in one batch removes
+their references and rows and marks the NARs that lost their last reference, and
+finally deletes those NARs. A narinfo therefore always disappears before its
+NAR, and an interrupted purge continues with the rows that are left. There is no
+tombstone and a key can be reused once its row is gone.
+
+Jobs run one at a time across all invocations, so two purges cannot overlap. An
+invocation keeps claiming jobs until none is left. A job whose invocation died
+can be claimed again after 15 minutes, which is the maximum duration of a Cron
+invocation. Uploads that race with a purge are fenced when they commit: a NAR
+needs an unrevoked upload session, and a narinfo needs its reference row.
 
 Versions are identified by `(package_name, version_name)`; names are opaque.
 Retention and pinning are used only by GC and never affect HTTP response TTLs.

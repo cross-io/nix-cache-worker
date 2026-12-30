@@ -97,11 +97,10 @@ versionRoutes.put("/api/packages/:packageName/versions/:versionName", requireRol
   const retentionDays = validateNonNegativeInteger(body.retentionDays, "retention_days");
   const timestamp = now();
   const existing = await getVersion(c.env, packageName, versionName);
-  if (existing?.state === "deleting") throw new AppError("version_deleting", "The version is currently being deleted", 409);
   const requestedVersionId = existing?.version_id ?? crypto.randomUUID();
   const registeredAt = timestamp;
   const registrationToken = crypto.randomUUID();
-  const lockResult = await c.env.DB.batch([
+  await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO artifact_packages (package_name, created_at, updated_at) VALUES (?, ?, ?)
        ON CONFLICT(package_name) DO UPDATE SET updated_at = excluded.updated_at`,
@@ -111,11 +110,9 @@ versionRoutes.put("/api/packages/:packageName/versions/:versionName", requireRol
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'registering', ?)
        ON CONFLICT(package_name, version_name) DO UPDATE SET tags_json = excluded.tags_json,
          retention_days = excluded.retention_days, registered_at = excluded.registered_at,
-         updated_at = excluded.updated_at, state = 'registering', registration_token = excluded.registration_token
-       WHERE artifact_versions.state != 'deleting'`,
+         updated_at = excluded.updated_at, state = 'registering', registration_token = excluded.registration_token`,
     ).bind(requestedVersionId, packageName, versionName, JSON.stringify(tags), retentionDays, existing?.pinned ?? 0, registeredAt, timestamp, registrationToken),
   ]);
-  if ((lockResult[1]?.meta.changes ?? 0) !== 1) throw new AppError("version_deleting", "The version is currently being deleted", 409);
   const locked = await getVersion(c.env, packageName, versionName);
   if (!locked || locked.state !== "registering" || locked.registration_token !== registrationToken) {
     throw new AppError("version_registration_superseded", "The version registration was superseded by another request", 409);
@@ -137,7 +134,7 @@ versionRoutes.put("/api/packages/:packageName/versions/:versionName", requireRol
 
   // Pending members carry an operation token. A concurrent registration can
   // supersede this request, but cannot interleave with its final membership
-  // replacement or alter denormalized counters.
+  // replacement.
   for (let offset = 0; offset < members.length; offset += 50) {
     const statements = [];
     for (const key of members.slice(offset, offset + 50)) {
@@ -173,12 +170,6 @@ versionRoutes.put("/api/packages/:packageName/versions/:versionName", requireRol
   try {
     finalized = await c.env.DB.batch([
     c.env.DB.prepare(
-      `UPDATE objects SET version_member_count = MAX(0, version_member_count - (
-         SELECT COUNT(*) FROM artifact_version_members m WHERE m.version_id = ? AND m.narinfo_key = objects.r2_key
-       )) WHERE kind = 'narinfo' AND r2_key IN (SELECT narinfo_key FROM artifact_version_members WHERE version_id = ?)
-         AND EXISTS (SELECT 1 FROM artifact_versions WHERE version_id = ? AND state = 'registering' AND registration_token = ?)`,
-    ).bind(versionId, versionId, versionId, registrationToken),
-    c.env.DB.prepare(
       `DELETE FROM artifact_version_members WHERE version_id = ?
        AND EXISTS (SELECT 1 FROM artifact_versions WHERE version_id = ? AND state = 'registering' AND registration_token = ?)`,
     ).bind(versionId, versionId, registrationToken),
@@ -200,11 +191,6 @@ versionRoutes.put("/api/packages/:packageName/versions/:versionName", requireRol
            updated_at = CASE WHEN changes() = ? THEN ? ELSE NULL END
        WHERE version_id = ? AND state = 'registering' AND registration_token = ?`,
     ).bind(members.length, members.length, members.length, timestamp, versionId, registrationToken),
-    c.env.DB.prepare(
-      `UPDATE objects SET version_member_count = version_member_count + 1
-       WHERE kind = 'narinfo' AND r2_key IN (SELECT narinfo_key FROM artifact_version_members WHERE version_id = ?)
-         AND EXISTS (SELECT 1 FROM artifact_versions WHERE version_id = ? AND state = 'active' AND registration_token IS NULL AND updated_at = ?)`,
-    ).bind(versionId, versionId, timestamp),
     c.env.DB.prepare("DELETE FROM artifact_version_pending_members WHERE version_id = ? AND registration_token = ?").bind(versionId, registrationToken),
     ]);
   } catch {
@@ -214,7 +200,7 @@ versionRoutes.put("/api/packages/:packageName/versions/:versionName", requireRol
     // back the replacement and preserves the previous live membership.
     throw new AppError("version_registration_failed", "The version dependencies changed before registration completed", 409);
   }
-  if ((finalized[3]?.meta.changes ?? 0) !== 1) {
+  if ((finalized[2]?.meta.changes ?? 0) !== 1) {
     throw new AppError("version_registration_failed", "The version dependencies changed before registration completed", 409);
   }
     await emitAudit(c.env, existing ? "version_update" : "version_create", c.get("role"), `${packageName}/${versionName}`, { versionId, members: members.length, tags });

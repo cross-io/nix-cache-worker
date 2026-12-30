@@ -69,7 +69,7 @@ deletion, with no tombstone.
 - Malformed narinfo returns `422 Unprocessable Content`; a narinfo whose NAR dependency is missing returns `424 Failed Dependency`.
 - Cache objects are immutable. A repeated PUT with identical bytes is an idempotent success; a PUT with different bytes never overwrites the existing object and returns a conflict response.
 - NAR payloads never enter the Worker upload path. Narinfo PUTs remain
-  Worker-managed so reference counters can be updated atomically.
+  Worker-managed so the NAR reference can be reserved atomically.
 - Cache object GET and HEAD requests redirect to a presigned R2 URL without a
   D1 lookup or R2 `HEAD`; the redirect is `no-store`. Worker Cache is retained
   only for the generated `/nix-cache-info` response. A `HEAD` request with a
@@ -101,9 +101,9 @@ Worker-generated response.
 When a `.narinfo` is uploaded, the Worker validates the core Nix metadata fields,
 parses the referenced NAR URL, and verifies that the NAR object already exists in
 R2 and in the D1 object index. The narinfo is rejected when the metadata is
-malformed or the referenced NAR is missing. The NAR reference and its
-`narinfo_ref_count` increment are committed in the same D1 batch, so GC can
-mark a NAR for deletion only while it is ready and the counter is zero.
+malformed or the referenced NAR is missing. The NAR reference is reserved in the
+same D1 batch that checks the NAR, and GC only deletes a NAR that has no
+reference.
 
 The supported upload order is therefore:
 
@@ -321,17 +321,18 @@ explicitly delete a pinned version through the console after confirmation.
 
 Immediate deletion:
 
-- Locks the target version as `deleting` before returning the job ID, so a
-  concurrent registration, metadata update, or pin operation cannot race it.
-- Deletes the selected version and its membership metadata.
+- Removes the version and its membership metadata in one transaction before
+  returning the job ID. The version is gone from the API immediately; the job
+  reclaims its objects.
 - Deletes associated narinfo objects only when no other live version references them.
 - Deletes NAR payloads only when no other live narinfo references them.
 - Runs in bounded batches to fit Worker and D1 limits.
 - Records the actor, package/version target, timestamp, and reason in an audit log.
 
-Deleting a version leaves sibling versions and its package grouping intact. A
-future registration of the same package/version can create a fresh active
-version after the delete job completes.
+Deleting a version leaves sibling versions and its package grouping intact.
+Registering the same package/version again creates a new, unpinned version.
+Objects that are still being deleted have to be uploaded again after the job
+completes.
 
 ## Metrics and logs
 
@@ -393,7 +394,7 @@ Bindings and secrets are infrastructure configuration. The management console
 can configure retention policies, tags, pins, and package/version metadata
 after deployment, but cannot replace the R2 bucket, D1 database, or Worker
 Secrets. A full rebuild clears D1, R2, `_nix_uploads/`, and edge cache before
-applying the single initial migration.
+applying the migrations.
 
 The local test suite uses the Workers Vitest pool with local D1/R2 simulators.
 

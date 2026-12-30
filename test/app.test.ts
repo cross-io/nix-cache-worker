@@ -212,15 +212,11 @@ describe("shared NAR reference protection", () => {
     });
     expect(conflict.response.status).toBe(409);
     expect(await testEnv.DB.prepare("SELECT narinfo_key FROM narinfo_refs WHERE narinfo_key = ?").bind("narinfo-race.narinfo").first()).not.toBeNull();
-    const nar = await testEnv.DB.prepare("SELECT narinfo_ref_count FROM objects WHERE r2_key = ?").bind("nar/narinfo-race.nar").first<{ narinfo_ref_count: number }>();
-    expect(nar?.narinfo_ref_count).toBe(1);
     await testEnv.CACHE_BUCKET.delete("narinfo-race.narinfo");
     await testEnv.DB.prepare("UPDATE objects SET uploaded_at = ? WHERE r2_key = ?").bind("2000-01-01T00:00:00.000Z", "narinfo-race.narinfo").run();
     await cleanupExpiredNarinfoReservations(testEnv);
     expect(await testEnv.DB.prepare("SELECT narinfo_key FROM narinfo_refs WHERE narinfo_key = ?").bind("narinfo-race.narinfo").first()).toBeNull();
     expect(await testEnv.DB.prepare("SELECT r2_key FROM objects WHERE r2_key = ?").bind("narinfo-race.narinfo").first()).toBeNull();
-    const cleaned = await testEnv.DB.prepare("SELECT narinfo_ref_count FROM objects WHERE r2_key = ?").bind("nar/narinfo-race.nar").first<{ narinfo_ref_count: number }>();
-    expect(cleaned?.narinfo_ref_count).toBe(0);
   });
 
   it("does not retain a pending narinfo row when its NAR dependency is absent", async () => {
@@ -247,8 +243,6 @@ describe("shared NAR reference protection", () => {
     expect(await testEnv.CACHE_BUCKET.head("cleanup-mismatch.narinfo")).not.toBeNull();
     expect(await testEnv.DB.prepare("SELECT r2_key FROM objects WHERE r2_key = ?").bind("cleanup-mismatch.narinfo").first()).toBeNull();
     expect(await testEnv.DB.prepare("SELECT narinfo_key FROM narinfo_refs WHERE narinfo_key = ?").bind("cleanup-mismatch.narinfo").first()).toBeNull();
-    const nar = await testEnv.DB.prepare("SELECT narinfo_ref_count FROM objects WHERE r2_key = ?").bind("nar/cleanup-expected.nar").first<{ narinfo_ref_count: number }>();
-    expect(nar?.narinfo_ref_count).toBe(0);
   });
 
   it("keeps a shared NAR until its last narinfo reference is removed", async () => {
@@ -278,9 +272,8 @@ describe("shared NAR reference protection", () => {
       new Date().toISOString(),
     ).run();
     await testEnv.CACHE_BUCKET.put(`_nix_uploads/${sessionId}`, "hello");
-    const counts = await testEnv.DB.prepare("SELECT narinfo_ref_count, version_member_count FROM objects WHERE r2_key IN (?, ?, ?) ORDER BY r2_key")
-      .bind("nar/shared.nar", first, second).all<{ narinfo_ref_count: number; version_member_count: number }>();
-    expect(counts.results.find((row) => row.narinfo_ref_count === 2)).toBeTruthy();
+    const references = async () => (await testEnv.DB.prepare("SELECT narinfo_key FROM narinfo_refs WHERE nar_key = 'nar/shared.nar' ORDER BY narinfo_key").all()).results.length;
+    expect(await references()).toBe(2);
 
     const deletion = await request("/api/admin/packages/shared/versions/one", {
       method: "DELETE",
@@ -290,8 +283,7 @@ describe("shared NAR reference protection", () => {
     expect(deletion.response.status).toBe(202);
     await Promise.all(deletion.waitUntil);
     expect(await testEnv.CACHE_BUCKET.head("nar/shared.nar")).not.toBeNull();
-    const ref = await testEnv.DB.prepare("SELECT narinfo_ref_count FROM objects WHERE r2_key = ?").bind("nar/shared.nar").first<{ narinfo_ref_count: number }>();
-    expect(ref?.narinfo_ref_count).toBe(1);
+    expect(await references()).toBe(1);
 
     const finalDeletion = await request("/api/admin/packages/shared/versions/two", {
       method: "DELETE",

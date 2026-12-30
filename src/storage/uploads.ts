@@ -221,8 +221,8 @@ async function finalizeDirectUpload(
   const timestamp = now();
   const transaction = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state, narinfo_ref_count, version_member_count)
-       SELECT ?, 'nar', ?, ?, ?, ?, 'ready', 0, 0
+      `INSERT INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state)
+       SELECT ?, 'nar', ?, ?, ?, ?, 'ready'
        WHERE EXISTS (SELECT 1 FROM upload_sessions WHERE id = ? AND status = 'issued')
        ON CONFLICT(r2_key) DO UPDATE SET etag = excluded.etag, sha256 = excluded.sha256,
          size = excluded.size, state = excluded.state

@@ -17,7 +17,7 @@ selected by `CLOUDFLARE_ACCOUNT_ID`:
 | Worker | `nix-cache-testing` (created by the workflow if absent) |
 
 Each run resolves the D1 database UUID from its name, clears the isolated R2
-bucket and D1 schema, applies the single repository migration, and deploys the
+bucket and D1 schema, applies the repository migrations, and deploys the
 Worker. Ensure the account's
 `workers.dev` hostname is enabled, or point `NIX_CACHE_TESTING_URL` at an
 already-configured HTTPS custom domain for that Worker.
@@ -88,7 +88,7 @@ GET and HEAD return a signed `307` R2 URL without logging that bearer URL.
 After both reads succeed, the client has registered its narinfos as a temporary
 test version and the script uses the admin deletion job to remove the version,
 narinfos, and unshared final NARs. Deletion is intentionally best effort for
-edge and client caches, while D1 reference counters strictly protect shared
+edge and client caches, while the references in D1 strictly protect shared
 NARs. Staging objects and upload sessions are retained until expiry and cleaned
 by bounded cron work.
 

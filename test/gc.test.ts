@@ -101,7 +101,7 @@ describe("automatic garbage collection", () => {
        INSERT INTO artifact_versions (version_id, package_name, version_name, registered_at, updated_at)
        SELECT 'many-' || i, 'many', 'v' || i, ?1, ?1 FROM s`,
     ).bind(daysAgo(30)).run();
-    for (let run = 0; run < 20 && (await versionNames("many")).length > 1; run += 1) await runCronUntilIdle().catch(() => undefined);
+    await runCronUntilIdle();
     expect(await versionNames("many")).toEqual(["seed"]);
     expect(await objectExists(path.nar)).toEqual(KEPT);
   });

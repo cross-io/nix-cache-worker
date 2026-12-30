@@ -16,7 +16,9 @@ import {
   type RetentionOperator,
 } from "../domain/policy";
 import { emitAudit } from "../observability";
-import { getJob, createDeletionJob, findActiveDeletionJob, runQueuedJobs, scheduleGcJob, runJob } from "../jobs/jobs";
+import { deleteVersion } from "../jobs/deletion";
+import { getJob, scheduleGcJob } from "../jobs/jobs";
+import { runJobs } from "../jobs/runner";
 import { getVersion, now, parseTags, type VersionRow } from "../storage/db";
 import { serializeVersion, validateNonNegativeInteger, validatePackageName, validateTags, validateVersionName } from "./versions";
 import { requireRole } from "../middleware/auth";
@@ -51,7 +53,7 @@ async function loadPolicies(env: AppEnv["Bindings"]): Promise<PolicyRow[]> {
 
 async function loadVersionsForPackage(env: AppEnv["Bindings"], packageName: string): Promise<VersionRow[]> {
   const result = await env.DB.prepare(
-    "SELECT * FROM artifact_versions WHERE package_name = ? AND state != 'deleted' ORDER BY registered_at DESC, version_id DESC",
+    "SELECT * FROM artifact_versions WHERE package_name = ? ORDER BY registered_at DESC, version_id DESC",
   ).bind(packageName).all<VersionRow>();
   return result.results;
 }
@@ -61,7 +63,7 @@ async function loadVersionsForPackages(env: AppEnv["Bindings"], packageNames: st
   const placeholders = packageNames.map(() => "?").join(",");
   const result = await env.DB.prepare(
     `SELECT * FROM artifact_versions
-     WHERE state != 'deleted' AND package_name IN (${placeholders})
+     WHERE package_name IN (${placeholders})
      ORDER BY package_name, registered_at DESC, version_id DESC`,
   ).bind(...packageNames).all<VersionRow>();
   return result.results;
@@ -70,9 +72,8 @@ async function loadVersionsForPackages(env: AppEnv["Bindings"], packageNames: st
 async function listPackageNames(env: AppEnv["Bindings"], query: string, limit: number, offset: number): Promise<{ names: string[]; total: number }> {
   const escapedQuery = query.replace(/[!%_]/g, (character) => `!${character}`);
   const pattern = `%${escapedQuery}%`;
-  const where = `state != 'deleted' AND (
-    package_name COLLATE NOCASE LIKE ? ESCAPE '!' OR version_name COLLATE NOCASE LIKE ? ESCAPE '!' OR tags_json COLLATE NOCASE LIKE ? ESCAPE '!'
-  )`;
+  const where = `package_name COLLATE NOCASE LIKE ? ESCAPE '!' OR version_name COLLATE NOCASE LIKE ? ESCAPE '!'
+    OR tags_json COLLATE NOCASE LIKE ? ESCAPE '!'`;
   const [total, names] = await Promise.all([
     env.DB.prepare(`SELECT COUNT(DISTINCT package_name) AS count FROM artifact_versions WHERE ${where}`)
       .bind(pattern, pattern, pattern).first<{ count: number }>(),
@@ -361,7 +362,7 @@ adminRoutes.get("/api/admin/packages/:packageName/versions/:versionName", async 
   const packageName = validatePackageName(c.req.param("packageName"));
   const versionName = validateVersionName(c.req.param("versionName"));
   const row = await getVersion(c.env, packageName, versionName);
-  if (!row || row.state === "deleted") throw new AppError("not_found", "The version was not found", 404);
+  if (!row) throw new AppError("not_found", "The version was not found", 404);
   const [policies, fallback] = await Promise.all([loadPolicies(c.env), fallbackRetention(c.env)]);
   const protectedIds = await protectedVersionIdsForRows(c.env, [row], policies);
   const capacityExceededIds = await capacityExceededVersionIdsForRows(c.env, [row], policies);
@@ -381,8 +382,7 @@ adminRoutes.patch("/api/admin/packages/:packageName/versions/:versionName", asyn
   const packageName = validatePackageName(c.req.param("packageName"));
   const versionName = validateVersionName(c.req.param("versionName"));
   const row = await getVersion(c.env, packageName, versionName);
-  if (!row || row.state === "deleted") throw new AppError("not_found", "The version was not found", 404);
-  if (row.state === "deleting") throw new AppError("version_deleting", "The version is currently being deleted", 409);
+  if (!row) throw new AppError("not_found", "The version was not found", 404);
   const body = await c.req.json<Record<string, unknown>>().catch(() => { throw new AppError("invalid_json", "The request body must be JSON", 400); });
   const tags = body.tags === undefined ? parseTags(row.tags_json) : validateTags(body.tags);
   const retentionDays = body.retentionDays === undefined ? row.retention_days : validateNonNegativeInteger(body.retentionDays, "retention_days");
@@ -390,7 +390,6 @@ adminRoutes.patch("/api/admin/packages/:packageName/versions/:versionName", asyn
     .bind(JSON.stringify(tags), retentionDays, now(), row.version_id).run();
   if (updateResult.meta.changes !== 1) {
     const current = await getVersion(c.env, packageName, versionName);
-    if (current?.state === "deleting") throw new AppError("version_deleting", "The version is currently being deleted", 409);
     throw new AppError("version_busy", "The version changed before the update could be applied", 409, { state: current?.state ?? "missing" });
   }
   await emitAudit(c.env, "version_update", c.get("role"), `${packageName}/${versionName}`, { versionId: row.version_id, tags, retentionDays });
@@ -406,12 +405,10 @@ async function setPin(c: Context<AppEnv>, pinned: boolean): Promise<Response> {
   const packageName = validatePackageName(c.req.param("packageName") ?? "");
   const versionName = validateVersionName(c.req.param("versionName") ?? "");
   const row = await getVersion(c.env, packageName, versionName);
-  if (!row || row.state === "deleted") throw new AppError("not_found", "The version was not found", 404);
-  if (row.state === "deleting") throw new AppError("version_deleting", "The version is currently being deleted", 409);
+  if (!row) throw new AppError("not_found", "The version was not found", 404);
   const updated = await c.env.DB.prepare("UPDATE artifact_versions SET pinned = ?, updated_at = ? WHERE version_id = ? AND state = 'active'").bind(pinned ? 1 : 0, now(), row.version_id).run();
   if (updated.meta.changes !== 1) {
     const current = await getVersion(c.env, packageName, versionName);
-    if (current?.state === "deleting") throw new AppError("version_deleting", "The version is currently being deleted", 409);
     throw new AppError("version_busy", "The version changed before the pin state could be updated", 409, { state: current?.state ?? "missing" });
   }
   await emitAudit(c.env, pinned ? "version_pin" : "version_unpin", c.get("role"), `${packageName}/${versionName}`, { versionId: row.version_id });
@@ -430,33 +427,10 @@ adminRoutes.delete("/api/admin/packages/:packageName/versions/:versionName", asy
   }
   if (typeof body.reason !== "string" || !body.reason.trim() || body.reason.length > 512) throw new AppError("reason_required", "A deletion reason is required", 422);
   const row = await getVersion(c.env, packageName, versionName);
-  if (!row || row.state === "deleted") throw new AppError("not_found", "The version was not found", 404);
-  const existingJob = await findActiveDeletionJob(c.env, row.version_id);
-  if (existingJob) {
-    await c.env.DB.prepare("UPDATE artifact_versions SET state = 'deleting', updated_at = ? WHERE version_id = ? AND state IN ('registering', 'active')")
-      .bind(now(), row.version_id).run();
-    c.executionCtx.waitUntil(runJob(c.env, existingJob.id));
-    return c.json({ jobId: existingJob.id, status: existingJob.status, versionId: row.version_id, packageName, versionName }, 202);
-  }
-  const jobId = await createDeletionJob(c.env, row.version_id, c.get("role"), {
-    reason: body.reason,
-    packageName,
-    versionName,
-    pinned: Boolean(row.pinned),
-    automaticGc: false,
-  });
-  if (!jobId) {
-    const racedJob = await findActiveDeletionJob(c.env, row.version_id);
-    if (!racedJob) {
-      const current = await getVersion(c.env, packageName, versionName);
-      if (current?.state === "deleting") throw new AppError("version_deleting", "The version is currently being deleted", 409);
-      throw new AppError("version_busy", "The version changed before deletion could be locked", 409, { state: current?.state ?? "missing" });
-    }
-    c.executionCtx.waitUntil(runJob(c.env, racedJob.id));
-    return c.json({ jobId: racedJob.id, status: racedJob.status, versionId: row.version_id, packageName, versionName }, 202);
-  }
-  await emitAudit(c.env, "version_delete_requested", c.get("role"), `${packageName}/${versionName}`, { versionId: row.version_id, jobId, reason: body.reason, pinned: Boolean(row.pinned) });
-  c.executionCtx.waitUntil(runJob(c.env, jobId));
+  if (!row) throw new AppError("not_found", "The version was not found", 404);
+  const jobId = await deleteVersion(c.env, row, c.get("role"), body.reason);
+  if (!jobId) throw new AppError("not_found", "The version was not found", 404);
+  c.executionCtx.waitUntil(runJobs(c.env));
   return c.json({ jobId, status: "queued", versionId: row.version_id, packageName, versionName }, 202);
 });
 
@@ -469,7 +443,7 @@ adminRoutes.get("/api/admin/jobs/:jobId", async (c) => {
 adminRoutes.post("/api/admin/gc", async (c) => {
   const scheduled = await scheduleGcJob(c.env, c.get("role"), { reason: "manual" });
   await emitAudit(c.env, "gc_requested", c.get("role"), null, { jobId: scheduled.id, reused: !scheduled.created });
-  c.executionCtx.waitUntil(runQueuedJobs(c.env, 4, 8));
+  c.executionCtx.waitUntil(runJobs(c.env));
   return c.json({ jobId: scheduled.id, status: scheduled.status, reused: !scheduled.created }, 202);
 });
 
