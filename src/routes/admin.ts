@@ -263,6 +263,10 @@ function validatePolicyBody(body: Record<string, unknown>): PolicyPayload {
   return { name, conditions, groupBy, lastN, durationDays, capacityVersions };
 }
 
+function policyNameConflict(): AppError {
+  return new AppError("policy_name_conflict", "A policy with this name already exists", 409);
+}
+
 function serializePolicy(policy: Policy): Record<string, unknown> {
   return { ...policy, conditions: policy.conditions ?? [], groupBy: policy.groupBy ?? [] };
 }
@@ -276,8 +280,9 @@ adminRoutes.post("/api/admin/policies", async (c) => {
   const policy = validatePolicyBody(body);
   const timestamp = now();
   const result = await c.env.DB.prepare(
-    "INSERT INTO gc_policies (name, conditions_json, group_by_json, last_n, duration_days, capacity_versions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO gc_policies (name, conditions_json, group_by_json, last_n, duration_days, capacity_versions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING",
   ).bind(policy.name, JSON.stringify(policy.conditions), JSON.stringify(policy.groupBy), policy.lastN, policy.durationDays, policy.capacityVersions, timestamp, timestamp).run();
+  if (result.meta.changes === 0) throw policyNameConflict();
   await emitAudit(c.env, "policy_create", c.get("role"), policy.name);
   return c.json({ id: result.meta.last_row_id, ...policy }, 201);
 });
@@ -288,9 +293,12 @@ adminRoutes.put("/api/admin/policies/:policyId", async (c) => {
   const body = await c.req.json<Record<string, unknown>>().catch(() => { throw new AppError("invalid_json", "The request body must be JSON", 400); });
   const policy = validatePolicyBody(body);
   const result = await c.env.DB.prepare(
-    "UPDATE gc_policies SET name = ?, conditions_json = ?, group_by_json = ?, last_n = ?, duration_days = ?, capacity_versions = ?, updated_at = ? WHERE id = ?",
+    "UPDATE OR IGNORE gc_policies SET name = ?, conditions_json = ?, group_by_json = ?, last_n = ?, duration_days = ?, capacity_versions = ?, updated_at = ? WHERE id = ?",
   ).bind(policy.name, JSON.stringify(policy.conditions), JSON.stringify(policy.groupBy), policy.lastN, policy.durationDays, policy.capacityVersions, now(), id).run();
-  if (result.meta.changes === 0) throw new AppError("not_found", "The policy was not found", 404);
+  if (result.meta.changes === 0) {
+    const exists = await c.env.DB.prepare("SELECT 1 FROM gc_policies WHERE id = ?").bind(id).first();
+    throw exists ? policyNameConflict() : new AppError("not_found", "The policy was not found", 404);
+  }
   await emitAudit(c.env, "policy_update", c.get("role"), String(id));
   return c.json({ id, ...policy });
 });

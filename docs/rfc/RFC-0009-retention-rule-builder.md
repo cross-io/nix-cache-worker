@@ -103,6 +103,8 @@ The `gc_policies` table is recreated with `conditions_json`, `group_by_json`,
 existing policy rows. The admin API accepts and returns only the structured
 fields. `lastN` is limited to 100,000 versions to keep protection evaluation
 bounded, while `durationDays` is limited independently to 36,500 days.
+Creating or renaming a rule with the name of another rule returns
+`409 policy_name_conflict` and changes nothing.
 
 ### Admin console
 

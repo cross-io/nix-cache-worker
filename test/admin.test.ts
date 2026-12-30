@@ -3,7 +3,7 @@ import { api, publish, register, setupWorker, uploadPath } from "./helpers";
 
 setupWorker();
 
-describe("admin console reads", () => {
+describe("admin API", () => {
   it("summarizes the cache, including objects outside every version", async () => {
     const empty = (await api("GET", "/api/admin/overview")).body;
     expect(empty).toEqual({
@@ -56,6 +56,19 @@ describe("admin console reads", () => {
     expect(pick("1")).toMatchObject({ protectedByKeepLatest: false, capacityExceeded: true });
     expect((await api("GET", "/api/admin/packages/explain/versions/1")).body.capacityExceeded).toBe(true);
     await api("DELETE", `/api/admin/policies/${policy.body.id}`);
+  });
+
+  it("rejects a policy name that is already taken", async () => {
+    const taken = (await api("POST", "/api/admin/policies", { name: "taken", durationDays: 1 })).body;
+    const other = (await api("POST", "/api/admin/policies", { name: "other", durationDays: 2 })).body;
+    const conflict = { status: 409, body: { error: { code: "policy_name_conflict" } } };
+    expect(await api("POST", "/api/admin/policies", { name: "taken", durationDays: 3 })).toMatchObject(conflict);
+    expect(await api("PUT", `/api/admin/policies/${other.id}`, { name: "taken", durationDays: 3 })).toMatchObject(conflict);
+    const { items } = (await api("GET", "/api/admin/policies")).body;
+    expect(items.filter(({ id }: { id: number }) => id === taken.id || id === other.id)).toEqual([taken, other]);
+    expect((await api("PUT", `/api/admin/policies/${other.id}`, { name: "other", durationDays: 4 })).status).toBe(200);
+    expect((await api("PUT", "/api/admin/policies/999999", { name: "taken", durationDays: 4 })).status).toBe(404);
+    for (const { id } of [taken, other]) await api("DELETE", `/api/admin/policies/${id}`);
   });
 
   it("searches names and tags literally and pages by package", async () => {
