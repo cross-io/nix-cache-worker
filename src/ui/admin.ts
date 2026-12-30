@@ -27,6 +27,10 @@ const loginView = `<main class="login field" id="login" hidden>
     </div>
   </main>`;
 
+// Takes the space of the totals until they arrive, so that the navigation below does not move.
+const totalsPlaceholder = ["packages", "versions", "pinned", "objects", "indexed"]
+  .map((label) => `<div><dt>${label}</dt><dd>&nbsp;</dd></div>`).join("");
+
 const consoleHeader = `<header class="field">
       <div class="wrap">
         <div class="masthead">
@@ -35,7 +39,7 @@ const consoleHeader = `<header class="field">
           <button class="button" id="runGc" type="button">Run GC</button>
           <button class="button" id="signOut" type="button">Sign out</button>
         </div>
-        <dl id="totals"></dl>
+        <dl id="totals">${totalsPlaceholder}</dl>
         <nav class="views" aria-label="Console"><a href="#packages">Packages</a><a href="#policies">Retention rules</a><a href="#publishing">Publishing</a></nav>
       </div>
     </header>`;

@@ -23,7 +23,7 @@
   .masthead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 14px; }
   .masthead .brand { margin-right: auto; }
   .masthead .snowflake { height: 28px; }
-  #totals { display: flex; flex-wrap: wrap; gap: 14px clamp(16px, 5vw, 64px); min-height: 58px; padding-block: 14px 18px; }
+  #totals { display: flex; flex-wrap: wrap; gap: 14px clamp(16px, 5vw, 64px); padding-block: 14px 18px; }
   #totals > div { display: flex; flex-direction: column-reverse; }
   #totals dt { color: var(--field-muted); }
   #totals dd { font-size: 30px; line-height: 1.15; font-weight: 720; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
@@ -140,6 +140,7 @@
   }
   @media (max-width: 760px) {
     .masthead .brand { width: 100%; }
+    #totals { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; }
     #totals dd { font-size: 24px; }
     .view-head form { width: 100%; }
     .view-head input[type="search"] { flex: 1; width: auto; }
