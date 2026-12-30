@@ -1,13 +1,14 @@
 import type { Bindings } from "../env";
 import { AppError } from "../domain/errors";
-import { hashStream } from "../domain/sha256";
 import { kindForKey } from "../domain/keys";
 import { emitMetric } from "../observability";
-import { getObject, now, upsertObject } from "./db";
+import { getObject, now } from "./db";
 import {
   claimObjectWrite,
   duplicateDecisionByDigest,
   httpMetadataFor,
+  objectSha256,
+  OBJECT_PAGE_SIZE,
   releaseObjectWrite,
   type UploadResult,
 } from "./r2";
@@ -172,20 +173,6 @@ async function markSessionExpired(env: Bindings, id: string): Promise<void> {
   ).bind(now(), id).run();
 }
 
-async function deleteStagingObject(env: Bindings, session: UploadSessionRow): Promise<boolean> {
-  try {
-    await env.CACHE_BUCKET.delete(session.staging_key);
-    return true;
-  } catch (error) {
-    console.error(JSON.stringify({
-      event: "direct_upload_cleanup_error",
-      sessionId: session.id,
-      message: error instanceof Error ? error.message : String(error),
-    }));
-    return false;
-  }
-}
-
 function uploadMismatch(code: string, message: string): AppError {
   return new AppError(code, message, 422);
 }
@@ -193,14 +180,13 @@ function uploadMismatch(code: string, message: string): AppError {
 async function compareOrRepairExisting(
   env: Bindings,
   session: UploadSessionRow,
-  incoming: { sha256: string; size: number },
   existing: R2Object,
   indexed: Awaited<ReturnType<typeof getObject>>,
-  owner?: string,
 ): Promise<DirectUploadResult> {
+  const incoming = { sha256: session.expected_sha256, size: session.expected_size };
   let result: UploadResult;
   try {
-    result = await duplicateDecisionByDigest(env, session.r2_key, "nar", incoming, existing, indexed, owner);
+    result = await duplicateDecisionByDigest(env, session.r2_key, "nar", incoming, existing, indexed);
   } catch (error) {
     if (error instanceof AppError && error.code === "immutable_conflict") {
       await markSessionFailed(env, session.id, "immutable_conflict");
@@ -221,8 +207,8 @@ async function finalizeDirectUpload(
   const timestamp = now();
   const transaction = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state, narinfo_ref_count, version_member_count)
-       SELECT ?, 'nar', ?, ?, ?, ?, 'ready', 0, 0
+      `INSERT INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state)
+       SELECT ?, 'nar', ?, ?, ?, ?, 'ready'
        WHERE EXISTS (SELECT 1 FROM upload_sessions WHERE id = ? AND status = 'issued')
        ON CONFLICT(r2_key) DO UPDATE SET etag = excluded.etag, sha256 = excluded.sha256,
          size = excluded.size, state = excluded.state
@@ -261,75 +247,68 @@ async function finalizeDirectUpload(
   throw new AppError("upload_session_failed", "The upload session could not be completed", 503);
 }
 
+/** Answers a repeated completion, which must find the promoted object unchanged. */
+async function replayCompletion(env: Bindings, session: UploadSessionRow): Promise<DirectUploadResult> {
+  const indexed = await getObject(env, session.r2_key);
+  if (indexed?.state === "deleting") throw new AppError("object_deleting", "The object is currently being deleted", 409);
+  const object = await env.CACHE_BUCKET.head(session.r2_key);
+  emitDirectR2Get(session.r2_key, "head", object);
+  if (!object || !indexed) throw new AppError("upload_object_missing", "The completed upload object is missing", 503);
+  if (object.httpEtag !== session.object_etag) {
+    throw new AppError("immutable_conflict", "The completed upload object no longer matches the upload session", 409);
+  }
+  emitMetric("r2_put", { key: session.r2_key, kind: "nar", status: 204, duplicate: true, bytes: 0, directUpload: true });
+  return { session, object, duplicate: true, sha256: session.expected_sha256 };
+}
+
+/** Returns the staging object once it has the declared size and digest. */
+async function verifyStagedObject(env: Bindings, session: UploadSessionRow): Promise<R2Object> {
+  const staged = await env.CACHE_BUCKET.head(session.staging_key);
+  emitDirectR2Get(session.staging_key, "head", staged);
+  if (!staged) throw new AppError("upload_not_ready", "The direct-upload object has not arrived at R2", 409);
+  if (staged.size !== session.expected_size) {
+    await markSessionFailed(env, session.id, "upload_size_mismatch");
+    throw uploadMismatch("upload_size_mismatch", "The uploaded object size does not match the declared size");
+  }
+  if (await objectSha256(env, staged, "nar") !== session.expected_sha256) {
+    await markSessionFailed(env, session.id, "upload_digest_mismatch");
+    throw uploadMismatch("upload_digest_mismatch", "The uploaded object SHA-256 does not match the declared digest");
+  }
+  return staged;
+}
+
+/** Copies the staged bytes to the final key. Returns null if another object is already there. */
+async function promoteStagedObject(env: Bindings, session: UploadSessionRow, staged: R2Object): Promise<R2Object | null> {
+  if (staged.size >= R2_COPY_PROMOTION_THRESHOLD_BYTES) {
+    await copyR2Object(env, session.staging_key, session.r2_key);
+    const copied = await env.CACHE_BUCKET.head(session.r2_key);
+    emitDirectR2Get(session.r2_key, "head", copied);
+    if (!copied) throw new AppError("upload_race", "The R2 server-side promotion completed without an observable object", 503);
+    return copied;
+  }
+  const source = await env.CACHE_BUCKET.get(session.staging_key);
+  emitDirectR2Get(session.staging_key, "get", source);
+  if (!source) throw new AppError("upload_not_ready", "The direct-upload object could not be read from R2", 503);
+  return env.CACHE_BUCKET.put(session.r2_key, source.body, {
+    onlyIf: { etagDoesNotMatch: "*" },
+    httpMetadata: httpMetadataFor("nar"),
+    sha256: session.expected_sha256,
+  });
+}
+
 export async function completeUploadSession(env: Bindings, id: string): Promise<DirectUploadResult> {
   const session = await getUploadSession(env, id);
   if (!session) throw new AppError("upload_session_not_found", "The direct-upload session was not found", 404);
+  if (session.status === "completed") return replayCompletion(env, session);
   if (session.status === "expired") throw new AppError("upload_expired", "The direct-upload session has expired", 410);
   if (session.status === "failed") throw new AppError("upload_failed", "The direct-upload session has failed", 409, { errorCode: session.error_code });
   if (session.status === "revoked") throw new AppError("upload_revoked", "The direct-upload session was revoked because its final key was deleted", 409);
-  if (session.status !== "completed" && Date.parse(session.expires_at) <= Date.now()) {
+  if (Date.parse(session.expires_at) <= Date.now()) {
     await markSessionExpired(env, id);
     throw new AppError("upload_expired", "The direct-upload session has expired", 410);
   }
 
-  if (session.status === "completed") {
-    const object = await env.CACHE_BUCKET.head(session.r2_key);
-    emitDirectR2Get(session.r2_key, "head", object);
-    if (!object) throw new AppError("upload_object_missing", "The completed upload object is missing", 503);
-    const indexed = await getObject(env, session.r2_key);
-    if (indexed?.state === "deleting") throw new AppError("object_deleting", "The object is currently being deleted", 409);
-    const current = await env.CACHE_BUCKET.get(session.r2_key);
-    emitDirectR2Get(session.r2_key, "get", current);
-    if (!current?.body) throw new AppError("upload_object_missing", "The completed upload object is missing", 503);
-    const digest = await hashStream(current.body);
-    if (digest.size !== session.expected_size || digest.sha256 !== session.expected_sha256) {
-      throw new AppError("immutable_conflict", "The completed upload object no longer matches the upload session", 409);
-    }
-    if (!indexed?.sha256 || indexed.state !== "ready") {
-      await upsertObject(env, {
-        key: session.r2_key,
-        kind: "nar",
-        etag: object.httpEtag,
-        sha256: digest.sha256,
-        size: object.size,
-        state: "ready",
-      });
-    }
-    emitMetric("r2_put", { key: session.r2_key, kind: "nar", status: 204, duplicate: true, bytes: 0, directUpload: true });
-    return { session, object, duplicate: true, sha256: digest.sha256 };
-  }
-
-  const staging = await env.CACHE_BUCKET.head(session.staging_key);
-  emitDirectR2Get(session.staging_key, "head", staging);
-  if (!staging) throw new AppError("upload_not_ready", "The direct-upload object has not arrived at R2", 409);
-  if (staging.size !== session.expected_size) {
-    await markSessionFailed(env, id, "upload_size_mismatch");
-    throw uploadMismatch("upload_size_mismatch", "The uploaded object size does not match the declared size");
-  }
-
-  const stagedChecksum = staging.checksums.sha256;
-  let incoming: { sha256: string; size: number };
-  if (staging.size >= R2_COPY_PROMOTION_THRESHOLD_BYTES && stagedChecksum) {
-    const bytes = new Uint8Array(stagedChecksum);
-    incoming = {
-      size: staging.size,
-      sha256: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""),
-    };
-  } else {
-    const stagedBody = await env.CACHE_BUCKET.get(session.staging_key);
-    emitDirectR2Get(session.staging_key, "get", stagedBody);
-    if (!stagedBody?.body) throw new AppError("upload_not_ready", "The direct-upload object could not be read from R2", 503);
-    incoming = await hashStream(stagedBody.body);
-  }
-  if (incoming.size !== session.expected_size) {
-    await markSessionFailed(env, id, "upload_size_mismatch");
-    throw uploadMismatch("upload_size_mismatch", "The uploaded object size does not match the declared size");
-  }
-  if (incoming.sha256 !== session.expected_sha256) {
-    await markSessionFailed(env, id, "upload_digest_mismatch");
-    throw uploadMismatch("upload_digest_mismatch", "The uploaded object SHA-256 does not match the declared digest");
-  }
-
+  const staged = await verifyStagedObject(env, session);
   const owner = await claimObjectWrite(env, session.r2_key);
   if (!owner) throw new AppError("upload_in_progress", "Another upload or deletion for this object is in progress", 409);
   try {
@@ -337,67 +316,48 @@ export async function completeUploadSession(env: Bindings, id: string): Promise<
     emitDirectR2Get(session.r2_key, "head", existing);
     const indexed = await getObject(env, session.r2_key);
     if (indexed?.state === "deleting") throw new AppError("object_deleting", "The object is currently being deleted", 409);
-    if (existing) return await compareOrRepairExisting(env, session, incoming, existing, indexed, owner);
+    if (existing) return await compareOrRepairExisting(env, session, existing, indexed);
 
-    let object: R2Object | null;
-    if (staging.size >= R2_COPY_PROMOTION_THRESHOLD_BYTES) {
-      await copyR2Object(env, session.staging_key, session.r2_key);
-      object = await env.CACHE_BUCKET.head(session.r2_key);
-      emitDirectR2Get(session.r2_key, "head", object);
-      if (!object) throw new AppError("upload_race", "The R2 server-side promotion completed without an observable object", 503);
-    } else {
-      const promoteBody = await env.CACHE_BUCKET.get(session.staging_key);
-      emitDirectR2Get(session.staging_key, "get", promoteBody);
-      if (!promoteBody?.body) throw new AppError("upload_not_ready", "The direct-upload object could not be read from R2", 503);
-      object = await env.CACHE_BUCKET.put(session.r2_key, promoteBody.body, {
-        onlyIf: { etagDoesNotMatch: "*" },
-        httpMetadata: httpMetadataFor("nar"),
-      });
-      if (!object) {
-        const raced = await env.CACHE_BUCKET.head(session.r2_key);
-        emitDirectR2Get(session.r2_key, "head", raced);
-        if (!raced) throw new AppError("upload_race", "The conditional finalization failed without an observable object", 503);
-        return await compareOrRepairExisting(env, session, incoming, raced, await getObject(env, session.r2_key), owner);
-      }
+    const object = await promoteStagedObject(env, session, staged);
+    if (!object) {
+      const raced = await env.CACHE_BUCKET.head(session.r2_key);
+      emitDirectR2Get(session.r2_key, "head", raced);
+      if (!raced) throw new AppError("upload_race", "The conditional finalization failed without an observable object", 503);
+      return await compareOrRepairExisting(env, session, raced, await getObject(env, session.r2_key));
     }
-    emitMetric("r2_put", { key: session.r2_key, kind: "nar", status: 201, duplicate: false, bytes: incoming.size, directUpload: true });
-    emitMetric("upload_bytes", { key: session.r2_key, kind: "nar", status: 201, bytes: incoming.size, directUpload: true });
-    const completedSession = await finalizeDirectUpload(env, session, object, incoming.sha256, true);
-    return { session: completedSession, object, duplicate: false, sha256: incoming.sha256 };
+    emitMetric("r2_put", { key: session.r2_key, kind: "nar", status: 201, duplicate: false, bytes: object.size, directUpload: true });
+    emitMetric("upload_bytes", { key: session.r2_key, kind: "nar", status: 201, bytes: object.size, directUpload: true });
+    const completed = await finalizeDirectUpload(env, session, object, session.expected_sha256, true);
+    return { session: completed, object, duplicate: false, sha256: session.expected_sha256 };
   } finally {
     await releaseObjectWrite(env, session.r2_key, owner);
   }
 }
 
-export async function cleanupUploadSessions(env: Bindings, limit = 100): Promise<void> {
-  const timestamp = now();
-  const rows = await env.DB.prepare(
-    `SELECT * FROM upload_sessions
-     WHERE status IN ('completed', 'failed', 'expired', 'revoked')
-        OR (status = 'issued' AND expires_at <= ?)
-     ORDER BY updated_at ASC LIMIT ?`,
-  ).bind(timestamp, limit).all<UploadSessionRow>();
-  for (const row of rows.results) {
-    if (row.status !== "issued" && Date.parse(row.expires_at) > Date.now()) continue;
-    if (row.status === "issued") {
-      const owner = await claimObjectWrite(env, row.r2_key);
-      if (!owner) continue;
-      try {
-        const current = await getUploadSession(env, row.id);
-        if (!current || current.status !== "issued" || Date.parse(current.expires_at) > Date.now()) continue;
-        await markSessionExpired(env, row.id);
-        if (await deleteStagingObject(env, current)) {
-          await env.DB.prepare("DELETE FROM upload_sessions WHERE id = ? AND status = 'expired'").bind(row.id).run();
-        }
-      } finally {
-        await releaseObjectWrite(env, row.r2_key, owner);
-      }
-      continue;
+/**
+ * Removes every session whose upload URL has expired, together with its staging
+ * object. Bytes go first, so a failed run leaves the rows for the next one. A
+ * failure is only logged, because the jobs that follow do not depend on it.
+ */
+export async function cleanupUploadSessions(env: Bindings): Promise<void> {
+  try {
+    for (let keys = await expiredStagingKeys(env); keys.length; keys = await expiredStagingKeys(env)) {
+      await env.CACHE_BUCKET.delete(keys);
+      await env.DB.prepare("DELETE FROM upload_sessions WHERE staging_key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(keys)).run();
     }
-    if (await deleteStagingObject(env, row)) {
-      await env.DB.prepare(
-        "DELETE FROM upload_sessions WHERE id = ? AND status IN ('completed', 'failed', 'expired', 'revoked') AND expires_at <= ?",
-      ).bind(row.id, timestamp).run();
-    }
+  } catch (error) {
+    console.error(JSON.stringify({ event: "direct_upload_cleanup_error", message: error instanceof Error ? error.message : String(error) }));
   }
+}
+
+/** Leaves out sessions that are being completed, which hold the claim of their final key. */
+async function expiredStagingKeys(env: Bindings): Promise<string[]> {
+  const page = await env.DB.prepare(
+    `SELECT staging_key FROM upload_sessions
+     WHERE expires_at <= ?1 AND NOT (status = 'issued' AND EXISTS (
+       SELECT 1 FROM write_claims c WHERE c.r2_key = upload_sessions.r2_key AND c.expires_at > ?1
+     ))
+     LIMIT ?2`,
+  ).bind(now(), OBJECT_PAGE_SIZE).all<{ staging_key: string }>();
+  return page.results.map((row) => row.staging_key);
 }

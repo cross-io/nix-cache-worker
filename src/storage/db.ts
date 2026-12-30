@@ -9,8 +9,6 @@ export type ObjectRow = {
   size: number;
   uploaded_at: string;
   state: string;
-  narinfo_ref_count: number;
-  version_member_count: number;
 };
 
 export type PackageRow = {
@@ -28,8 +26,8 @@ export type VersionRow = {
   pinned: number;
   registered_at: string;
   updated_at: string;
-  state: string;
-  registration_token?: string | null;
+  file_count: number;
+  total_bytes: number;
 };
 
 export function now(): string {
@@ -40,6 +38,10 @@ export async function getObject(env: Bindings, key: string): Promise<ObjectRow |
   return env.DB.prepare("SELECT * FROM objects WHERE r2_key = ?").bind(key).first<ObjectRow>();
 }
 
+/**
+ * Indexes stored bytes unless the object is being deleted. A narinfo must still
+ * hold its NAR reference, which a deletion removes together with the row.
+ */
 export async function upsertObject(env: Bindings, object: {
   key: string;
   kind: ObjectKind;
@@ -48,14 +50,14 @@ export async function upsertObject(env: Bindings, object: {
   size: number;
   state?: string;
 }): Promise<boolean> {
-  const timestamp = now();
   const result = await env.DB.prepare(
-    `INSERT INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state, narinfo_ref_count, version_member_count)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
+    `INSERT INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+     WHERE ?2 != 'narinfo' OR EXISTS (SELECT 1 FROM narinfo_refs WHERE narinfo_key = ?1)
      ON CONFLICT(r2_key) DO UPDATE SET etag = excluded.etag, sha256 = excluded.sha256,
        size = excluded.size, state = excluded.state
      WHERE objects.state != 'deleting'`,
-  ).bind(object.key, object.kind, object.etag, object.sha256, object.size, timestamp, object.state ?? "ready").run();
+  ).bind(object.key, object.kind, object.etag, object.sha256, object.size, now(), object.state ?? "ready").run();
   return result.meta.changes === 1;
 }
 
@@ -63,10 +65,6 @@ export async function getVersion(env: Bindings, packageName: string, versionName
   return env.DB.prepare(
     "SELECT * FROM artifact_versions WHERE package_name = ? AND version_name = ?",
   ).bind(packageName, versionName).first<VersionRow>();
-}
-
-export async function getVersionById(env: Bindings, versionId: string): Promise<VersionRow | null> {
-  return env.DB.prepare("SELECT * FROM artifact_versions WHERE version_id = ?").bind(versionId).first<VersionRow>();
 }
 
 export function parseTags(value: string): Record<string, string> {

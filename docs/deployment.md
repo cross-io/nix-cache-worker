@@ -37,27 +37,30 @@ Set the Worker name, R2 bucket, D1 database ID, account ID, presigned URL
 TTLs, cache-info values, optional R2 Custom Domain URL, and optional public Nix
 signing key.
 
-## 2. Clear the old deployment
+## 2. Clear a deployment that predates the rebuild
 
-Before applying the new schema, remove all old R2 objects, including
-`_nix_uploads/`, and clear the old D1 database. The exact commands depend on
-the account and are deliberately operator-confirmed. For a new D1 database
-and bucket, this step is naturally satisfied.
+A database that was created from `migrations/0001_initial.sql`, or a new one,
+only needs step 3. For an older database, remove all old R2 objects, including
+`_nix_uploads/`, and clear the D1 database. The exact commands depend on the
+account and are deliberately operator-confirmed.
 
-Do not retain old migration history or try to apply `0002`, `0003`, or `0004`.
-The new repository contains only `migrations/0001_initial.sql`.
+Do not retain the migration history of such a database: its old `0002` to `0004`
+are unrelated to the files in `migrations/`.
 
-## 3. Apply the single schema
+## 3. Apply the migrations
 
 ```bash
 npx wrangler d1 migrations apply <D1_DATABASE_NAME> --remote
 ```
 
-The migration creates object indexes, reference counters, package/version
-membership, policies, persistent jobs, combined `job_object_items`, GC
-snapshots, audit records, short-lived `write_claims`, and staging
-`upload_sessions`. It does not create `settings`, the old split deletion
-tables, or any tombstone table.
+The migrations create object indexes, package/version membership, policies,
+persistent jobs, audit records, short-lived `write_claims`, and
+staging `upload_sessions`. Apply them before deploying the Worker version that
+needs them.
+
+Pause publishing and management while upgrading an existing deployment. Until
+step 4 has finished, the previous Worker runs against the new schema: its
+requests can fail, or store a version without its totals.
 
 ## 4. Configure secrets and deploy
 
@@ -145,11 +148,11 @@ reused.
 
 ## Operations and recovery
 
-Cron schedules bounded GC work. Version deletion and R2 cleanup are persisted
-in D1 and safe to retry after a Worker interruption. An R2 delete failure
-leaves the object item for the next job attempt. Shared NARs remain protected
-by `narinfo_ref_count` until their final reference is removed.
+Cron runs every unfinished job. Version deletion and R2 cleanup are persisted in
+D1 and safe to retry after a Worker interruption. An R2 delete failure leaves
+the object in state `deleting` for the next job. Shared NARs remain protected
+until the last row in `narinfo_refs` that points to them is removed.
 
 For a future full rebuild, repeat the clear-D1/clear-R2 process and apply the
-single initial migration. This is the supported migration strategy for the
+migrations. This is the supported migration strategy for the
 best-effort architecture.

@@ -3,11 +3,10 @@ import type { Context } from "hono";
 import type { AppEnv } from "../env";
 import { AppError } from "../domain/errors";
 import { requireRole } from "../middleware/auth";
-import { hashStream } from "../domain/sha256";
 import { getObject, upsertObject } from "../storage/db";
 import { emitMetric } from "../observability";
 import { createPresignedPut, directUploadTtl } from "../storage/presign";
-import { claimObjectWrite, releaseObjectWrite, streamWithWriteClaim } from "../storage/r2";
+import { claimObjectWrite, objectSha256, releaseObjectWrite } from "../storage/r2";
 import {
   createUploadSession,
   expireStaleUploadSession,
@@ -50,12 +49,7 @@ uploadRoutes.post("/api/uploads", requireRole("write"), async (c) => {
       const indexed = await getObject(c.env, input.key);
       if (indexed?.state === "deleting") throw new AppError("object_deleting", "The object is currently being deleted", 409);
       if (existing) {
-        let existingSha256 = indexed?.sha256;
-        if (!existingSha256) {
-          const body = await c.env.CACHE_BUCKET.get(input.key);
-          emitMetric("r2_get", { key: input.key, kind: "nar", operation: "get", status: body ? 200 : 404, bytes: body?.size ?? 0, directUpload: true });
-          if (body?.body) existingSha256 = (await hashStream(streamWithWriteClaim(c.env, input.key, owner, body.body, existing.size))).sha256;
-        }
+        const existingSha256 = indexed?.sha256 ?? await objectSha256(c.env, existing, "nar");
         if (existingSha256 === input.sha256 && existing.size === input.size) {
           if (!indexed || indexed.state !== "ready" || indexed.sha256 !== existingSha256) {
             await upsertObject(c.env, {

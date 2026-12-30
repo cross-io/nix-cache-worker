@@ -8,9 +8,8 @@ cp wrangler.jsonc.example wrangler.jsonc
 
 ## Bindings and variables
 
-The Worker needs one R2 binding, one D1 binding, and the Cron trigger. The
-single `migrations/0001_initial.sql` file is the complete schema for a fresh
-database.
+The Worker needs one R2 binding, one D1 binding, and the Cron trigger. The files
+in `migrations/` create the complete schema of a fresh database.
 
 ```text
 DEFAULT_STORE_DIR=/nix/store
@@ -142,10 +141,13 @@ no tombstone is retained.
 
 ## Lifecycle and retention
 
-Register versions with a complete narinfo member list. Membership counters and
-NAR reference counters are maintained in D1 batches. Shared NARs are deleted
-only after their last live narinfo reference is removed. GC and deletion are
-persistent, bounded, and retryable.
+Register versions with a complete narinfo member list. Shared NARs are deleted
+only after their last narinfo reference is removed. GC and deletion are
+persistent and retryable: every invocation continues with the work that is left.
+
+`DEFAULT_RETENTION_DAYS` applies to versions without a more specific rule and to
+objects that no version contains. With `0`, a GC can remove objects of a publish
+that has not registered its version yet.
 
 Retention values affect only GC. Change `DEFAULT_RETENTION_DAYS` and other
 deployment values through Wrangler; change policies and pins through the admin

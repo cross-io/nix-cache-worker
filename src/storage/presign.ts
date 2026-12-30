@@ -1,5 +1,6 @@
 import type { Bindings } from "../env";
 import { AppError } from "../domain/errors";
+import { toHex } from "../domain/sha256";
 
 const AWS_REGION = "auto";
 const AWS_SERVICE = "s3";
@@ -75,17 +76,13 @@ function canonicalHeaderValue(value: string): string {
   return value.trim().replace(/[\t ]+/g, " ");
 }
 
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 function asArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
 async function sha256(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return hex(new Uint8Array(digest));
+  return toHex(digest);
 }
 
 async function hmac(key: Uint8Array, value: string | Uint8Array): Promise<Uint8Array> {
@@ -182,7 +179,7 @@ export async function copyR2Object(env: Bindings, sourceKey: string, destination
   const regionKey = await hmac(dateKey, AWS_REGION);
   const serviceKey = await hmac(regionKey, AWS_SERVICE);
   const signingKey = await hmac(serviceKey, "aws4_request");
-  const signature = hex(await hmac(signingKey, `AWS4-HMAC-SHA256\n${long}\n${scope}\n${canonicalRequestHash}`));
+  const signature = toHex(await hmac(signingKey, `AWS4-HMAC-SHA256\n${long}\n${scope}\n${canonicalRequestHash}`));
   const response = await fetch(`${target.origin}${path}`, {
     method: "PUT",
     headers: {
@@ -229,7 +226,7 @@ async function createPresignedRequest(
   const regionKey = await hmac(dateKey, AWS_REGION);
   const serviceKey = await hmac(regionKey, AWS_SERVICE);
   const signingKey = await hmac(serviceKey, "aws4_request");
-  const signature = hex(await hmac(signingKey, `AWS4-HMAC-SHA256\n${long}\n${scope}\n${canonicalRequestHash}`));
+  const signature = toHex(await hmac(signingKey, `AWS4-HMAC-SHA256\n${long}\n${scope}\n${canonicalRequestHash}`));
   const url = `${target.origin}${path}?${query}&X-Amz-Signature=${signature}`;
   const expiresAt = new Date(issuedAt.getTime() + expires * 1000).toISOString();
   return { url, expiresAt };
