@@ -26,8 +26,6 @@ export type VersionRow = {
   pinned: number;
   registered_at: string;
   updated_at: string;
-  state: string;
-  registration_token?: string | null;
 };
 
 export function now(): string {

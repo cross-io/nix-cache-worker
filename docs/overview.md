@@ -197,9 +197,10 @@ Example request:
 }
 ```
 
-The registration endpoint is idempotent. It verifies that referenced narinfo
-objects and their NAR payloads exist before adding the version membership
-relation. Cache object bytes remain immutable, while authorized version
+The registration endpoint is idempotent. It verifies in one transaction that all
+referenced narinfo objects and their NAR payloads exist and stores the complete
+declaration. If one is missing, the request fails with `424` and names it, and
+the previous declaration stays in place. Cache object bytes remain immutable, while authorized version
 membership, tags, and the version retention override may be updated.
 
 `PUT` is a complete declaration: omitted members and tags are removed from the

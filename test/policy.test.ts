@@ -19,7 +19,6 @@ function version(id: string, packageName: string, versionName: string, tags: Rec
     pinned: 0,
     registered_at: registeredAt,
     updated_at: registeredAt,
-    state: "active",
   };
 }
 

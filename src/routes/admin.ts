@@ -159,7 +159,7 @@ async function protectedVersionIdsForRows(env: AppEnv["Bindings"], rows: Version
   let lastVersionId = "";
   while (true) {
     const page = await env.DB.prepare(
-      `SELECT * FROM artifact_versions WHERE state = 'active' AND version_id > ? ORDER BY version_id LIMIT 200`,
+      `SELECT * FROM artifact_versions WHERE version_id > ? ORDER BY version_id LIMIT 200`,
     ).bind(lastVersionId).all<VersionRow>();
     for (const candidate of page.results) {
       for (const policy of matchingPolicies(candidate, policies)) {
@@ -194,7 +194,6 @@ async function protectedVersionIdsForRows(env: AppEnv["Bindings"], rows: Version
 async function capacityExceededVersionIdsForRows(env: AppEnv["Bindings"], rows: VersionRow[], policies: PolicyRow[]): Promise<Set<string>> {
   const targets = new Map<string, number>();
   for (const row of rows) {
-    if (row.state !== "active") continue;
     for (const policy of matchingPolicies(row, policies)) {
       const fields = policyGroupBy(policy);
       if (policy.capacity_versions == null || !fields) continue;
@@ -207,7 +206,7 @@ async function capacityExceededVersionIdsForRows(env: AppEnv["Bindings"], rows: 
   let lastVersionId = "";
   while (true) {
     const page = await env.DB.prepare(
-      `SELECT * FROM artifact_versions WHERE state = 'active' AND version_id > ? ORDER BY version_id LIMIT 200`,
+      `SELECT * FROM artifact_versions WHERE version_id > ? ORDER BY version_id LIMIT 200`,
     ).bind(lastVersionId).all<VersionRow>();
     for (const candidate of page.results) {
       for (const policy of matchingPolicies(candidate, policies)) {
@@ -241,7 +240,6 @@ async function capacityExceededVersionIdsForRows(env: AppEnv["Bindings"], rows: 
   }
   const exceededIds = new Set<string>();
   for (const row of rows) {
-    if (row.state !== "active") continue;
     for (const policy of matchingPolicies(row, policies)) {
       const fields = policyGroupBy(policy);
       if (policy.capacity_versions == null || !fields) continue;
@@ -300,7 +298,7 @@ adminRoutes.get("/api/admin/overview", async (c) => {
       `SELECT COUNT(*) AS version_count,
               COUNT(DISTINCT package_name) AS package_count,
               COALESCE(SUM(pinned), 0) AS pinned_count
-       FROM artifact_versions WHERE state = 'active'`,
+       FROM artifact_versions`,
     ).first<{ version_count: number; package_count: number; pinned_count: number }>(),
     c.env.DB.prepare(
       `SELECT COUNT(*) AS object_count, COALESCE(SUM(size), 0) AS bytes,
@@ -314,10 +312,8 @@ adminRoutes.get("/api/admin/overview", async (c) => {
        WHERE o.state = 'ready'
          AND NOT EXISTS (
            SELECT 1 FROM artifact_version_members m
-           JOIN artifact_versions v ON v.version_id = m.version_id
-           WHERE v.state = 'active'
-             AND (m.narinfo_key = o.r2_key
-               OR m.narinfo_key IN (SELECT r.narinfo_key FROM narinfo_refs r WHERE r.nar_key = o.r2_key))
+           WHERE m.narinfo_key = o.r2_key
+              OR m.narinfo_key IN (SELECT r.narinfo_key FROM narinfo_refs r WHERE r.nar_key = o.r2_key)
          )`,
     ).first<{ object_count: number; bytes: number }>(),
   ]);
@@ -386,15 +382,10 @@ adminRoutes.patch("/api/admin/packages/:packageName/versions/:versionName", asyn
   const body = await c.req.json<Record<string, unknown>>().catch(() => { throw new AppError("invalid_json", "The request body must be JSON", 400); });
   const tags = body.tags === undefined ? parseTags(row.tags_json) : validateTags(body.tags);
   const retentionDays = body.retentionDays === undefined ? row.retention_days : validateNonNegativeInteger(body.retentionDays, "retention_days");
-  const updateResult = await c.env.DB.prepare("UPDATE artifact_versions SET tags_json = ?, retention_days = ?, updated_at = ? WHERE version_id = ? AND state = 'active'")
-    .bind(JSON.stringify(tags), retentionDays, now(), row.version_id).run();
-  if (updateResult.meta.changes !== 1) {
-    const current = await getVersion(c.env, packageName, versionName);
-    throw new AppError("version_busy", "The version changed before the update could be applied", 409, { state: current?.state ?? "missing" });
-  }
-  await emitAudit(c.env, "version_update", c.get("role"), `${packageName}/${versionName}`, { versionId: row.version_id, tags, retentionDays });
-  const updated = await getVersion(c.env, packageName, versionName);
+  const updated = await c.env.DB.prepare("UPDATE artifact_versions SET tags_json = ?, retention_days = ?, updated_at = ? WHERE version_id = ? RETURNING *")
+    .bind(JSON.stringify(tags), retentionDays, now(), row.version_id).first<VersionRow>();
   if (!updated) throw new AppError("not_found", "The version was not found", 404);
+  await emitAudit(c.env, "version_update", c.get("role"), `${packageName}/${versionName}`, { versionId: row.version_id, tags, retentionDays });
   const [policies, fallback] = await Promise.all([loadPolicies(c.env), fallbackRetention(c.env)]);
   const protectedIds = await protectedVersionIdsForRows(c.env, [updated], policies);
   const capacityExceededIds = await capacityExceededVersionIdsForRows(c.env, [updated], policies);
@@ -406,11 +397,9 @@ async function setPin(c: Context<AppEnv>, pinned: boolean): Promise<Response> {
   const versionName = validateVersionName(c.req.param("versionName") ?? "");
   const row = await getVersion(c.env, packageName, versionName);
   if (!row) throw new AppError("not_found", "The version was not found", 404);
-  const updated = await c.env.DB.prepare("UPDATE artifact_versions SET pinned = ?, updated_at = ? WHERE version_id = ? AND state = 'active'").bind(pinned ? 1 : 0, now(), row.version_id).run();
-  if (updated.meta.changes !== 1) {
-    const current = await getVersion(c.env, packageName, versionName);
-    throw new AppError("version_busy", "The version changed before the pin state could be updated", 409, { state: current?.state ?? "missing" });
-  }
+  const updated = await c.env.DB.prepare("UPDATE artifact_versions SET pinned = ?, updated_at = ? WHERE version_id = ?")
+    .bind(pinned ? 1 : 0, now(), row.version_id).run();
+  if (updated.meta.changes !== 1) throw new AppError("not_found", "The version was not found", 404);
   await emitAudit(c.env, pinned ? "version_pin" : "version_unpin", c.get("role"), `${packageName}/${versionName}`, { versionId: row.version_id });
   return c.json({ versionId: row.version_id, packageName, versionName, pinned });
 }

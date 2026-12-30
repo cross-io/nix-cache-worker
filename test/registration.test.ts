@@ -45,6 +45,26 @@ describe("version registration", () => {
     expect(await versionNames("absent")).toEqual([]);
   });
 
+  it("rejects a narinfo that is still being uploaded or already being deleted", async () => {
+    const path = await uploadPath("unready");
+    for (const state of ["pending", "deleting"]) {
+      await testEnv.DB.prepare("UPDATE objects SET state = ? WHERE r2_key = ?").bind(state, path.narinfo).run();
+      expect((await register("unready", "1", [path])).status).toBe(424);
+    }
+    expect(await versionNames("unready")).toEqual([]);
+  });
+
+  it("never mixes the members of concurrent registrations", async () => {
+    const paths = [];
+    for (let index = 0; index < 6; index += 1) paths.push(await uploadPath(`mix-${index}`));
+    const sets = [paths.slice(0, 3), paths.slice(3), [paths[0], paths[5]]];
+    const results = await Promise.all(sets.map((set) => register("mix", "1", set)));
+    expect(results.map((result) => result.status).sort()).toEqual([200, 200, 201]);
+    expect(new Set(results.map((result) => result.body.versionId)).size).toBe(1);
+    const stored = (await files("mix", "1")).filter((key) => key.endsWith(".narinfo"));
+    expect(sets.map((set) => set.map((path) => path.narinfo).sort())).toContainEqual(stored);
+  });
+
   it("requires the write role and a bounded, valid member list", async () => {
     const path = await uploadPath("role");
     expect((await api("PUT", "/api/packages/role/versions/1", { narinfoKeys: [path.narinfo] }, "read-secret")).status).toBe(403);

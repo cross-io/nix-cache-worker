@@ -69,13 +69,6 @@ describe("version deletion", () => {
     expect((await api("GET", "/api/admin/packages/forget/versions/1")).body).toMatchObject({ pinned: false });
   });
 
-  it("deletes a version whose registration never finished", async () => {
-    await publish("stuck", "1");
-    await testEnv.DB.prepare("UPDATE artifact_versions SET state = 'registering' WHERE package_name = 'stuck'").run();
-    expect((await deleteVersion("stuck", "1")).status).toBe(202);
-    expect(await versionNames("stuck")).toEqual([]);
-  });
-
   it("deletes narinfos before NARs and resumes after an R2 failure", async () => {
     const path = await publish("outage", "1");
     const { jobId } = (await deleteVersion("outage", "1", withFailingDelete((keys) => keys.includes(path.narinfo)))).body;

@@ -40,7 +40,7 @@ async function savePayload(env: Bindings, jobId: string, payload: GcPayload): Pr
 async function getGcPage(env: Bindings, lastVersionId: string): Promise<VersionRow[]> {
   return (await env.DB.prepare(
     `SELECT * FROM artifact_versions
-     WHERE state = 'active' AND version_id > ?
+     WHERE version_id > ?
      ORDER BY version_id LIMIT ?`,
   ).bind(lastVersionId, GC_PAGE_SIZE).all<VersionRow>()).results;
 }

@@ -61,3 +61,4 @@ The RFCs currently recorded are:
 - [RFC-0021: best-effort read cache rebuild](RFC-0021-best-effort-read-cache-rebuild.md)
 - [RFC-0022: staging direct uploads without tombstones](RFC-0022-staging-direct-uploads-without-tombstones.md)
 - [RFC-0024: set-based version deletion](RFC-0024-set-based-version-deletion.md)
+- [RFC-0025: atomic version registration](RFC-0025-atomic-version-registration.md)

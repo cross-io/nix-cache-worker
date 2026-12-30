@@ -85,7 +85,11 @@ policies, jobs, GC snapshots, and audit metadata. Liveness is never stored: a
 narinfo is live while `artifact_version_members` contains it, and a NAR is live
 while `narinfo_refs` points to it.
 
-Dropping a version is one D1 batch. It marks the narinfos that no other version
+Registering a version is one D1 batch. It stores the version and replaces its
+members only if every narinfo and its NAR are `ready`; otherwise it changes
+nothing. A version therefore has no lifecycle state.
+
+Dropping a version is one D1 batch as well. It marks the narinfos that no other version
 contains as `deleting`, removes the version, and writes the audit row. The purge
 then works through all `deleting` rows in pages of 1,000 keys, the maximum for
 one R2 `delete()` call: it deletes the narinfo bytes, then in one batch removes
