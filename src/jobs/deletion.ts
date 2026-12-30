@@ -9,7 +9,10 @@ export async function deleteVersion(env: Bindings, version: VersionRow, actor: s
   const results = await env.DB.batch([
     ...dropVersionStatements(env, version, null),
     auditDeletion(env, version, actor, { reason, jobId }),
-    insertJobStatement(env, { id: jobId, type: "delete_version", actor, targetVersionId: version.version_id, payload: { reason } }),
+    insertJobStatement(env, {
+      id: jobId, type: "delete_version", actor, targetVersionId: version.version_id,
+      payload: { reason, packageName: version.package_name, versionName: version.version_name },
+    }),
   ]);
   return results.at(-1)?.meta.changes === 1 ? jobId : null;
 }

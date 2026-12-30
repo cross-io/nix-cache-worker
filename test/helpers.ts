@@ -147,6 +147,23 @@ export function deleteVersion(packageName: string, versionName: string, bindings
   }, "admin-secret", bindings);
 }
 
+/** Returns bindings whose R2 delete() fails for the selected keys. */
+export function withFailingDelete(fails: (keys: string[]) => boolean): Bindings {
+  const bucket = new Proxy(testEnv.CACHE_BUCKET, {
+    get(target, property) {
+      if (property === "delete") {
+        return async (keys: string | string[]) => {
+          if (fails([keys].flat())) throw new Error("R2 is unavailable");
+          await target.delete(keys);
+        };
+      }
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...testEnv, CACHE_BUCKET: bucket };
+}
+
 export async function runCron(bindings: Bindings = testEnv): Promise<void> {
   const context = createExecutionContext();
   await worker.scheduled(createScheduledController(), bindings, context);

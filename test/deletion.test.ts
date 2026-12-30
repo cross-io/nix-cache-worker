@@ -1,34 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { Bindings } from "../src/env";
 import { expireVersion } from "../src/jobs/deletion";
 import { claimJob, scheduleGcJob, setJobStatus } from "../src/jobs/jobs";
 import { purgeDeletingObjects } from "../src/jobs/purge";
 import { getVersion, type VersionRow } from "../src/storage/db";
 import {
-  api, bearer, deleteVersion, narInfoBody, objectExists, publish, register, request, runCron, setupWorker, testEnv, uploadPath, versionNames,
+  api, bearer, deleteVersion, narInfoBody, objectExists, publish, register, request, runCron, setupWorker, testEnv, uploadPath, versionNames, withFailingDelete,
 } from "./helpers";
 
 setupWorker();
 
 const GONE = { r2: false, d1: false };
 const KEPT = { r2: true, d1: true };
-
-/** Bindings whose R2 delete() fails for the calls selected by `fails`. */
-function withFailingDelete(fails: (keys: string[]) => boolean): Bindings {
-  const bucket = new Proxy(testEnv.CACHE_BUCKET, {
-    get(target, property) {
-      if (property === "delete") {
-        return async (keys: string | string[]) => {
-          if (fails([keys].flat())) throw new Error("R2 is unavailable");
-          await target.delete(keys);
-        };
-      }
-      const value = Reflect.get(target, property);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  return { ...testEnv, CACHE_BUCKET: bucket };
-}
 
 const job = async (id: string) => (await api("GET", `/api/admin/jobs/${id}`)).body;
 const putNarinfo = (path: { narinfo: string; nar: string }, name: string) => request(`/${path.narinfo}`, {

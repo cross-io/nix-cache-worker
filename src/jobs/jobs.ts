@@ -16,6 +16,22 @@ export type JobRow = {
   updated_at: string;
 };
 
+/** A job as the admin API lists it. */
+export type UnfinishedJob = {
+  id: string;
+  type: JobRow["type"];
+  status: Exclude<JobRow["status"], "completed">;
+  /** Still `running`, but its invocation ended without reporting a result. */
+  interrupted: boolean;
+  packageName: string | null;
+  versionName: string | null;
+  attempts: number;
+  lastError: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 type NewJob = Pick<JobRow, "id" | "type"> & { actor: string; targetVersionId?: string; payload?: Record<string, unknown> };
 
 /**
@@ -25,6 +41,10 @@ type NewJob = Pick<JobRow, "id" | "type"> & { actor: string; targetVersionId?: s
  */
 const STALE_AFTER_MS = 15 * 60_000;
 const UNFINISHED = "status IN ('queued', 'running', 'failed')";
+
+function staleBefore(): string {
+  return new Date(Date.now() - STALE_AFTER_MS).toISOString();
+}
 
 /** Builds the insert of a queued job. It only takes effect if the preceding statement changed a row. */
 export function insertJobStatement(env: Bindings, job: NewJob, condition = "changes() = 1"): D1PreparedStatement {
@@ -52,19 +72,33 @@ export async function getJob(env: Bindings, id: string): Promise<JobRow | null> 
   return env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(id).first<JobRow>();
 }
 
+/** Lists the jobs that are not completed, newest first. */
+export async function listUnfinishedJobs(env: Bindings, limit: number, offset: number): Promise<{ items: UnfinishedJob[]; total: number }> {
+  const [jobs, count] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT id, type, status, status = 'running' AND updated_at < ? AS interrupted,
+              payload_json ->> '$.packageName' AS packageName, payload_json ->> '$.versionName' AS versionName,
+              attempts, last_error AS lastError, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt
+       FROM jobs WHERE ${UNFINISHED} ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
+    ).bind(staleBefore(), limit, offset),
+    env.DB.prepare(`SELECT COUNT(*) AS total FROM jobs WHERE ${UNFINISHED}`),
+  ]);
+  const items = (jobs.results as UnfinishedJob[]).map((job) => ({ ...job, interrupted: Boolean(job.interrupted) }));
+  return { items, total: (count.results as { total: number }[])[0].total };
+}
+
 /**
  * Claims the next unfinished job, unless a live invocation is already running
  * one. Jobs that were started before come last and take turns, so a job that
  * keeps failing blocks no other job.
  */
 export async function claimJob(env: Bindings): Promise<JobRow | null> {
-  const staleBefore = new Date(Date.now() - STALE_AFTER_MS).toISOString();
   return env.DB.prepare(
     `UPDATE jobs SET status = 'running', attempts = attempts + 1, last_error = NULL, updated_at = ?
      WHERE id = (SELECT id FROM jobs WHERE ${UNFINISHED} ORDER BY attempts > 0, updated_at LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM jobs WHERE status = 'running' AND updated_at >= ?)
      RETURNING *`,
-  ).bind(now(), staleBefore).first<JobRow>();
+  ).bind(now(), staleBefore()).first<JobRow>();
 }
 
 export async function setJobStatus(env: Bindings, id: string, status: "completed" | "failed", lastError: string | null = null): Promise<void> {

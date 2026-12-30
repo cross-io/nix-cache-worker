@@ -245,6 +245,7 @@ PATCH  /api/admin/packages/{packageName}/versions/{versionName}
 PUT    /api/admin/packages/{packageName}/versions/{versionName}/pin
 DELETE /api/admin/packages/{packageName}/versions/{versionName}/pin
 DELETE /api/admin/packages/{packageName}/versions/{versionName}
+GET    /api/admin/jobs
 GET    /api/admin/jobs/{jobId}
 POST   /api/admin/gc
 GET    /api/admin/policies
@@ -339,6 +340,10 @@ Deleting a version leaves sibling versions and its package grouping intact.
 Registering the same package/version again creates a new, unpinned version.
 Objects that are still being deleted have to be uploaded again after the job
 completes.
+
+`GET /api/admin/jobs` lists the jobs that are queued, running, or failed, with
+the error of a failed one. It takes the same `limit` and `offset` as the package
+list.
 
 ## Metrics and logs
 

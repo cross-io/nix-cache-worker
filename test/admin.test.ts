@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { api, publish, register, setupWorker, uploadPath } from "./helpers";
+import { api, deleteVersion, publish, register, setupWorker, testEnv, uploadPath, withFailingDelete } from "./helpers";
 
 setupWorker();
 
@@ -69,6 +69,31 @@ describe("admin API", () => {
     expect((await api("PUT", `/api/admin/policies/${other.id}`, { name: "other", durationDays: 4 })).status).toBe(200);
     expect((await api("PUT", "/api/admin/policies/999999", { name: "taken", durationDays: 4 })).status).toBe(404);
     for (const { id } of [taken, other]) await api("DELETE", `/api/admin/policies/${id}`);
+  });
+
+  it("lists unfinished jobs with the reason of a failure", async () => {
+    expect((await api("GET", "/api/admin/jobs")).body).toEqual({ items: [], total: 0, offset: 0, limit: 50 });
+    await publish("jobs", "1");
+    const { jobId } = (await deleteVersion("jobs", "1", withFailingDelete(() => true))).body;
+    const [failed] = (await api("GET", "/api/admin/jobs")).body.items;
+    expect(failed).toEqual({
+      id: jobId, type: "delete_version", status: "failed", interrupted: false, packageName: "jobs", versionName: "1",
+      attempts: 1, lastError: "R2 is unavailable", createdBy: "admin", createdAt: expect.any(String), updatedAt: expect.any(String),
+    });
+
+    await testEnv.DB.batch([["fresh", "running", 14], ["dead", "running", 16], ["done", "completed", 0]].map(([id, status, minutes]) =>
+      testEnv.DB.prepare("INSERT INTO jobs (id, type, status, created_by, created_at, updated_at) VALUES (?, 'gc', ?, 'cron', ?3, ?3)")
+        .bind(id, status, new Date(Date.now() - Number(minutes) * 60_000).toISOString())));
+    const { items, total } = (await api("GET", "/api/admin/jobs")).body;
+    expect([total, ...items.map((job: { id: string; interrupted: boolean }) => [job.id, job.interrupted])])
+      .toEqual([3, [jobId, false], ["fresh", false], ["dead", true]]);
+    expect(items[1]).toMatchObject({ type: "gc", packageName: null, versionName: null, lastError: null, createdBy: "cron" });
+    expect((await api("GET", "/api/admin/jobs?limit=1&offset=1")).body).toMatchObject({ items: [{ id: "fresh" }], total: 3, offset: 1, limit: 1 });
+    expect((await api("GET", "/api/admin/jobs", undefined, "write-secret")).status).toBe(403);
+
+    await testEnv.DB.prepare("DELETE FROM jobs WHERE type = 'gc'").run();
+    await api("POST", "/api/admin/gc");
+    expect((await api("GET", "/api/admin/jobs")).body.total).toBe(0);
   });
 
   it("searches names and tags literally and pages by package", async () => {

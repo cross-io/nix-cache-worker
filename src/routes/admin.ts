@@ -12,7 +12,7 @@ import {
 import { DAY_MS, type EvaluatedVersion } from "../domain/retention";
 import { emitAudit } from "../observability";
 import { deleteVersion } from "../jobs/deletion";
-import { getJob, scheduleGcJob } from "../jobs/jobs";
+import { getJob, listUnfinishedJobs, scheduleGcJob } from "../jobs/jobs";
 import { runJobs } from "../jobs/runner";
 import { getVersion, now, parseTags, type VersionRow } from "../storage/db";
 import { defaultRetentionDays, loadPolicies, loadRetention } from "../storage/retention";
@@ -102,6 +102,15 @@ function packageSummary(packageName: string, versions: EvaluatedVersion[]): Reco
   };
 }
 
+function pageParameters(c: Context<AppEnv>): { limit: number; offset: number } {
+  const limit = Number(c.req.query("limit") ?? "50");
+  const offset = Number(c.req.query("offset") ?? "0");
+  return {
+    limit: Number.isSafeInteger(limit) ? Math.min(Math.max(limit, 1), 100) : 50,
+    offset: Number.isSafeInteger(offset) ? Math.max(offset, 0) : 0,
+  };
+}
+
 adminRoutes.get("/api/admin/overview", async (c) => {
   const [versions, objects] = await Promise.all([
     c.env.DB.prepare(
@@ -132,10 +141,7 @@ adminRoutes.get("/api/admin/overview", async (c) => {
 
 adminRoutes.get("/api/admin/packages", async (c) => {
   const query = c.req.query("q")?.toLowerCase() ?? "";
-  const requestedLimit = Number(c.req.query("limit") ?? "50");
-  const requestedOffset = Number(c.req.query("offset") ?? "0");
-  const limit = Number.isSafeInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 50;
-  const offset = Number.isSafeInteger(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
+  const { limit, offset } = pageParameters(c);
   const matching = (await loadRetention(c.env)).filter(({ version }) => matchesQuery(version, query));
   const packages = [...Map.groupBy(matching, ({ version }) => version.package_name)].sort(([left], [right]) => (left < right ? -1 : 1));
   const page = packages.slice(offset, offset + limit);
@@ -205,6 +211,11 @@ adminRoutes.delete("/api/admin/packages/:packageName/versions/:versionName", asy
   if (!jobId) throw new AppError("not_found", "The version was not found", 404);
   c.executionCtx.waitUntil(runJobs(c.env));
   return c.json({ jobId, status: "queued", versionId: row.version_id, packageName, versionName }, 202);
+});
+
+adminRoutes.get("/api/admin/jobs", async (c) => {
+  const { limit, offset } = pageParameters(c);
+  return c.json({ ...await listUnfinishedJobs(c.env, limit, offset), offset, limit });
 });
 
 adminRoutes.get("/api/admin/jobs/:jobId", async (c) => {
