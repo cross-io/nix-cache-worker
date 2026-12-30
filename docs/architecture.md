@@ -87,7 +87,8 @@ while `narinfo_refs` points to it.
 
 Registering a version is one D1 batch. It stores the version and replaces its
 members only if every narinfo and its NAR are `ready`; otherwise it changes
-nothing. A version therefore has no lifecycle state.
+nothing. A version therefore has no lifecycle state. The same statement stores
+the file count and total size of the version, so lists never read members.
 
 Dropping a version is one D1 batch as well. It marks the narinfos that no other version
 contains as `deleting`, removes the version, and writes the audit row. The purge

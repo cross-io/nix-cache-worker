@@ -26,6 +26,8 @@ export type VersionRow = {
   pinned: number;
   registered_at: string;
   updated_at: string;
+  file_count: number;
+  total_bytes: number;
 };
 
 export function now(): string {

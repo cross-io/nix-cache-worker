@@ -63,3 +63,4 @@ The RFCs currently recorded are:
 - [RFC-0024: set-based version deletion](RFC-0024-set-based-version-deletion.md)
 - [RFC-0025: atomic version registration](RFC-0025-atomic-version-registration.md)
 - [RFC-0026: shared retention evaluation](RFC-0026-shared-retention-evaluation.md)
+- [RFC-0027: console read cost](RFC-0027-console-read-cost.md)

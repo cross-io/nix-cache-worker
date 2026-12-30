@@ -13,6 +13,8 @@ function version(id: string, packageName: string, versionName: string, tags: Rec
     pinned: 0,
     registered_at: registeredAt,
     updated_at: registeredAt,
+    file_count: 0,
+    total_bytes: 0,
   };
 }
 

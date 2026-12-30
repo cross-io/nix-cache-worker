@@ -77,71 +77,57 @@ async function getVersionFiles(env: AppEnv["Bindings"], versionId: string): Prom
   return [...files.values()].sort((left, right) => left.key.localeCompare(right.key));
 }
 
-async function versionSummary(env: AppEnv["Bindings"], { version, retention }: EvaluatedVersion, includeFiles = false): Promise<Record<string, unknown>> {
-  const files = await getVersionFiles(env, version.version_id);
+function versionSummary({ version, retention }: EvaluatedVersion): Record<string, unknown> {
   const isPersistent = Boolean(version.pinned) || retention.protectedByKeepLatest;
   return {
     ...serializeVersion(version),
-    fileCount: files.length,
-    bytes: files.reduce((sum, file) => sum + (file.size ?? 0), 0),
+    fileCount: version.file_count,
+    bytes: version.total_bytes,
     effectiveRetentionDays: retention.days,
     protectedByKeepLatest: retention.protectedByKeepLatest,
     capacityExceeded: !isPersistent && retention.overCapacity,
     retentionState: isPersistent ? "persistent" : `${retention.days} days`,
     retentionRemainingDays: isPersistent ? null : remainingRetentionDays(version, retention.days),
     retentionRemainingSeconds: isPersistent ? null : remainingRetentionSeconds(version, retention.days),
-    ...(includeFiles ? { files } : {}),
   };
 }
 
-async function packageResponse(env: AppEnv["Bindings"], packageName: string, evaluated: EvaluatedVersion[]): Promise<Record<string, unknown>> {
-  const versions = await Promise.all(evaluated.map((version) => versionSummary(env, version)));
+function packageSummary(packageName: string, versions: EvaluatedVersion[]): Record<string, unknown> {
   return {
     packageName,
     versionCount: versions.length,
-    pinnedVersionCount: versions.filter((version) => version.pinned).length,
-    bytes: versions.reduce((sum, version) => sum + Number(version.bytes), 0),
-    versions,
+    pinnedVersionCount: versions.filter(({ version }) => version.pinned).length,
+    bytes: versions.reduce((sum, { version }) => sum + version.total_bytes, 0),
+    versions: versions.map(versionSummary),
   };
 }
 
 adminRoutes.get("/api/admin/overview", async (c) => {
-  const [versions, objects, unclassified] = await Promise.all([
+  const [versions, objects] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT COUNT(*) AS version_count,
-              COUNT(DISTINCT package_name) AS package_count,
-              COALESCE(SUM(pinned), 0) AS pinned_count
+      `SELECT COUNT(DISTINCT package_name) AS packages, COUNT(*) AS versions, COALESCE(SUM(pinned), 0) AS pinnedVersions
        FROM artifact_versions`,
-    ).first<{ version_count: number; package_count: number; pinned_count: number }>(),
+    ).first(),
     c.env.DB.prepare(
-      `SELECT COUNT(*) AS object_count, COALESCE(SUM(size), 0) AS bytes,
-              COALESCE(SUM(CASE WHEN kind = 'narinfo' THEN 1 ELSE 0 END), 0) AS narinfo_count,
-              COALESCE(SUM(CASE WHEN kind = 'nar' THEN 1 ELSE 0 END), 0) AS nar_count
-       FROM objects WHERE state = 'ready'`,
-    ).first<{ object_count: number; bytes: number; narinfo_count: number; nar_count: number }>(),
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS object_count, COALESCE(SUM(o.size), 0) AS bytes
-       FROM objects o
-       WHERE o.state = 'ready'
-         AND NOT EXISTS (
-           SELECT 1 FROM artifact_version_members m
-           WHERE m.narinfo_key = o.r2_key
-              OR m.narinfo_key IN (SELECT r.narinfo_key FROM narinfo_refs r WHERE r.nar_key = o.r2_key)
-         )`,
-    ).first<{ object_count: number; bytes: number }>(),
+      `SELECT COUNT(*) AS cacheObjects,
+              COUNT(*) FILTER (WHERE kind = 'narinfo') AS narinfos,
+              COUNT(*) FILTER (WHERE kind = 'nar') AS nars,
+              COALESCE(SUM(size), 0) AS indexedBytes,
+              COUNT(*) FILTER (WHERE unclassified) AS unclassifiedObjects,
+              COALESCE(SUM(size) FILTER (WHERE unclassified), 0) AS unclassifiedBytes
+       FROM (
+         SELECT kind, size, NOT CASE kind
+           WHEN 'narinfo' THEN EXISTS (SELECT 1 FROM artifact_version_members m WHERE m.narinfo_key = objects.r2_key)
+           ELSE EXISTS (
+             SELECT 1 FROM narinfo_refs r JOIN artifact_version_members m ON m.narinfo_key = r.narinfo_key
+             WHERE r.nar_key = objects.r2_key
+           )
+         END AS unclassified
+         FROM objects WHERE state = 'ready'
+       )`,
+    ).first(),
   ]);
-  return c.json({
-    packages: Number(versions?.package_count ?? 0),
-    versions: Number(versions?.version_count ?? 0),
-    pinnedVersions: Number(versions?.pinned_count ?? 0),
-    cacheObjects: Number(objects?.object_count ?? 0),
-    narinfos: Number(objects?.narinfo_count ?? 0),
-    nars: Number(objects?.nar_count ?? 0),
-    indexedBytes: Number(objects?.bytes ?? 0),
-    unclassifiedObjects: Number(unclassified?.object_count ?? 0),
-    unclassifiedBytes: Number(unclassified?.bytes ?? 0),
-    defaultRetentionDays: defaultRetentionDays(c.env),
-  });
+  return c.json({ ...versions, ...objects, defaultRetentionDays: defaultRetentionDays(c.env) });
 });
 
 adminRoutes.get("/api/admin/packages", async (c) => {
@@ -154,7 +140,7 @@ adminRoutes.get("/api/admin/packages", async (c) => {
   const packages = [...Map.groupBy(matching, ({ version }) => version.package_name)].sort(([left], [right]) => (left < right ? -1 : 1));
   const page = packages.slice(offset, offset + limit);
   return c.json({
-    items: await Promise.all(page.map(([packageName, versions]) => packageResponse(c.env, packageName, versions))),
+    items: page.map(([packageName, versions]) => packageSummary(packageName, versions)),
     total: packages.length,
     offset,
     limit,
@@ -164,14 +150,15 @@ adminRoutes.get("/api/admin/packages", async (c) => {
 adminRoutes.get("/api/admin/packages/:packageName/versions/:versionName", async (c) => {
   const packageName = validatePackageName(c.req.param("packageName"));
   const versionName = validateVersionName(c.req.param("versionName"));
-  return c.json(await versionSummary(c.env, await loadVersion(c.env, packageName, versionName), true));
+  const found = await loadVersion(c.env, packageName, versionName);
+  return c.json({ ...versionSummary(found), files: await getVersionFiles(c.env, found.version.version_id) });
 });
 
 adminRoutes.get("/api/admin/packages/:packageName", async (c) => {
   const packageName = validatePackageName(c.req.param("packageName"));
   const versions = (await loadRetention(c.env)).filter(({ version }) => version.package_name === packageName);
   if (!versions.length) throw new AppError("not_found", "The package was not found", 404);
-  return c.json(await packageResponse(c.env, packageName, versions));
+  return c.json(packageSummary(packageName, versions));
 });
 
 adminRoutes.patch("/api/admin/packages/:packageName/versions/:versionName", async (c) => {
@@ -186,7 +173,7 @@ adminRoutes.patch("/api/admin/packages/:packageName/versions/:versionName", asyn
     .bind(JSON.stringify(tags), retentionDays, now(), row.version_id).run();
   if (updated.meta.changes !== 1) throw new AppError("not_found", "The version was not found", 404);
   await emitAudit(c.env, "version_update", c.get("role"), `${packageName}/${versionName}`, { versionId: row.version_id, tags, retentionDays });
-  return c.json(await versionSummary(c.env, await loadVersion(c.env, packageName, versionName)));
+  return c.json(versionSummary(await loadVersion(c.env, packageName, versionName)));
 });
 
 async function setPin(c: Context<AppEnv>, pinned: boolean): Promise<Response> {

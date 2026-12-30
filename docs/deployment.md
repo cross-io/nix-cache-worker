@@ -56,7 +56,11 @@ npx wrangler d1 migrations apply <D1_DATABASE_NAME> --remote
 The migrations create object indexes, package/version membership, policies,
 persistent jobs, audit records, short-lived `write_claims`, and
 staging `upload_sessions`. Apply them before deploying the Worker version that
-needs them, and expect management requests to fail between the two steps.
+needs them.
+
+Pause publishing and management while upgrading an existing deployment. Until
+step 4 has finished, the previous Worker runs against the new schema: its
+requests can fail, or store a version without its totals.
 
 ## 4. Configure secrets and deploy
 

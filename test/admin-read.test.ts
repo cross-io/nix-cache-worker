@@ -24,7 +24,7 @@ describe("admin console reads", () => {
   it("counts each file of a version once and nests versions newest first", async () => {
     const first = await uploadPath("list-a");
     const second = await uploadPath("list-b", "list-a");
-    await register("list", "1", [first, second], { tags: { channel: "stable" } });
+    await register("list", "1", [first, second, second], { tags: { channel: "stable" } });
     await publish("list", "0", { ageDays: 1 });
     const { body } = await api("GET", "/api/admin/packages?q=list");
     expect(body).toMatchObject({ total: 1, offset: 0, limit: 50 });
@@ -37,6 +37,10 @@ describe("admin console reads", () => {
     expect(detail.bytes).toBe(detail.files.reduce((sum: number, file: { size: number }) => sum + file.size, 0));
     expect(newest.bytes).toBe(detail.bytes);
     expect(body.items[0].bytes).toBe(newest.bytes + oldest.bytes);
+    await register("list", "1", [first], { tags: { channel: "stable" } });
+    const [reduced] = (await api("GET", "/api/admin/packages/list")).body.versions;
+    expect(reduced).toMatchObject({ versionName: "1", fileCount: 2 });
+    expect(reduced.bytes).toBeLessThan(newest.bytes);
   });
 
   it("explains retention with the same rules as GC", async () => {

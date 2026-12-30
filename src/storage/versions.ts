@@ -6,6 +6,7 @@ export type VersionDeclaration = {
   versionName: string;
   tags: Record<string, string>;
   retentionDays: number | null;
+  /** Without duplicates. */
   narinfoKeys: string[];
 };
 
@@ -35,10 +36,14 @@ export async function registerVersion(env: Bindings, declaration: VersionDeclara
       "INSERT INTO artifact_packages (package_name, created_at, updated_at) VALUES (?1, ?2, ?2) ON CONFLICT DO NOTHING",
     ).bind(packageName, registeredAt),
     env.DB.prepare(
-      `INSERT INTO artifact_versions (version_id, package_name, version_name, tags_json, retention_days, registered_at, updated_at, registration_token)
-       SELECT ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8 WHERE (SELECT COUNT(*) FROM ${READY_MEMBERS}) = json_array_length(?1)
+      `INSERT INTO artifact_versions (version_id, package_name, version_name, tags_json, retention_days,
+         registered_at, updated_at, registration_token, file_count, total_bytes)
+       SELECT ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, SUM(members) + COUNT(*), SUM(bytes)
+       FROM (SELECT COUNT(*) AS members, SUM(narinfo.size) + nar.size AS bytes FROM ${READY_MEMBERS} GROUP BY nar.r2_key)
+       HAVING SUM(members) = json_array_length(?1)
        ON CONFLICT(package_name, version_name) DO UPDATE SET tags_json = excluded.tags_json, retention_days = excluded.retention_days,
-         registered_at = excluded.registered_at, updated_at = excluded.updated_at, registration_token = excluded.registration_token
+         registered_at = excluded.registered_at, updated_at = excluded.updated_at, registration_token = excluded.registration_token,
+         file_count = excluded.file_count, total_bytes = excluded.total_bytes
        RETURNING version_id, pinned`,
     ).bind(members, newVersionId, packageName, versionName, JSON.stringify(tags), retentionDays, registeredAt, token),
     env.DB.prepare(
