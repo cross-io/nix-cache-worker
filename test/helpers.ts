@@ -136,6 +136,11 @@ export async function setAge(packageName: string, versionName: string, days: num
     .bind(daysAgo(days), packageName, versionName).run();
 }
 
+/** Backdates the upload of a path's narinfo and NAR. */
+export async function setUploadAge(path: CachePath, days: number): Promise<void> {
+  await testEnv.DB.prepare("UPDATE objects SET uploaded_at = ? WHERE r2_key IN (?, ?)").bind(daysAgo(days), path.narinfo, path.nar).run();
+}
+
 export function deleteVersion(packageName: string, versionName: string, bindings: Bindings = testEnv) {
   return api("DELETE", `/api/admin/packages/${packageName}/versions/${versionName}`, {
     confirmPackageName: packageName, confirmVersionName: versionName, reason: "test",

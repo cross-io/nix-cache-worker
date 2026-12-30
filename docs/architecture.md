@@ -109,7 +109,8 @@ Versions are identified by `(package_name, version_name)`; names are opaque.
 Retention and pinning are used only by GC and never affect HTTP response TTLs.
 `src/domain/retention.ts` evaluates all versions against all policies in memory.
 GC and the admin API use the same result, so the console always explains what GC
-will do.
+will do. GC also marks unclassified objects, which no version needs, once they
+are older than the default retention.
 `DEFAULT_RETENTION_DAYS` is a Worker variable rather than a D1 setting.
 
 ## Admin and observability

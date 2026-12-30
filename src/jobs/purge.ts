@@ -2,7 +2,7 @@ import type { Bindings } from "../env";
 import { now } from "../storage/db";
 
 /** The maximum number of keys that one R2 delete() call accepts. */
-const R2_DELETE_LIMIT = 1000;
+export const OBJECT_PAGE_SIZE = 1000;
 
 /**
  * Deletes every object in state `deleting`, bytes first and index rows second.
@@ -16,7 +16,7 @@ export async function purgeDeletingObjects(env: Bindings): Promise<void> {
 
 async function deletingKeys(env: Bindings, kind: "narinfo" | "nar"): Promise<string[] | null> {
   const page = await env.DB.prepare("SELECT r2_key FROM objects WHERE state = 'deleting' AND kind = ? ORDER BY r2_key LIMIT ?")
-    .bind(kind, R2_DELETE_LIMIT).all<{ r2_key: string }>();
+    .bind(kind, OBJECT_PAGE_SIZE).all<{ r2_key: string }>();
   return page.results.length ? page.results.map((row) => row.r2_key) : null;
 }
 

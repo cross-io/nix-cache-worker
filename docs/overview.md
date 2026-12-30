@@ -311,6 +311,11 @@ for every exact package-name and complete-tag combination. A Workers Cron
 trigger runs GC every eight hours. Retention is used only by GC and never
 changes HTTP cache headers.
 
+The default retention also applies to unclassified objects: narinfos that no
+version contains and NARs that no narinfo refers to. GC removes them once they
+were uploaded longer ago than `DEFAULT_RETENTION_DAYS`. Register a version for
+everything that must stay.
+
 Cache-info values (`StoreDir`, `Priority`, and `WantMassQuery`) are Wrangler
 variables. There is no settings table or settings API; change deployment
 values with Wrangler and redeploy.

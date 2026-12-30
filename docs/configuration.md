@@ -145,6 +145,10 @@ Register versions with a complete narinfo member list. Shared NARs are deleted
 only after their last narinfo reference is removed. GC and deletion are
 persistent and retryable: every invocation continues with the work that is left.
 
+`DEFAULT_RETENTION_DAYS` applies to versions without a more specific rule and to
+objects that no version contains. With `0`, a GC can remove objects of a publish
+that has not registered its version yet.
+
 Retention values affect only GC. Change `DEFAULT_RETENTION_DAYS` and other
 deployment values through Wrangler; change policies and pins through the admin
 APIs. No deployment setting is stored in D1.

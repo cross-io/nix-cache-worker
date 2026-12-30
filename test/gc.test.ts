@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { api, daysAgo, objectExists, publish, register, runCronUntilIdle, setAge, setupWorker, testEnv, uploadPath, versionNames } from "./helpers";
+import { api, daysAgo, objectExists, publish, register, runCron, runCronUntilIdle, setAge, setUploadAge, setupWorker, testEnv, uploadPath, versionNames } from "./helpers";
 
 setupWorker();
 
@@ -83,6 +83,60 @@ describe("automatic garbage collection", () => {
     expect(await versionNames("sharing")).toEqual(["live"]);
     expect([await objectExists(shared.narinfo), await objectExists(own.nar)]).toEqual([GONE, GONE]);
     expect([await objectExists(sameNar.narinfo), await objectExists(shared.nar)]).toEqual([KEPT, KEPT]);
+  });
+
+  it("removes objects that no version needs after the default retention", async () => {
+    const old = await uploadPath("loose-old");
+    const recent = await uploadPath("loose-recent");
+    const registered = await uploadPath("loose-registered");
+    const sharesNar = await uploadPath("loose-shares-nar", "loose-registered");
+    const narOnly = await uploadPath("loose-nar-only");
+    const uploading = await uploadPath("loose-uploading");
+    await register("loose", "1", [registered]);
+    await testEnv.DB.batch([
+      testEnv.DB.prepare("DELETE FROM narinfo_refs WHERE narinfo_key = ?").bind(narOnly.narinfo),
+      testEnv.DB.prepare("DELETE FROM objects WHERE r2_key = ?").bind(narOnly.narinfo),
+      testEnv.DB.prepare("UPDATE objects SET state = 'pending' WHERE r2_key = ?").bind(uploading.narinfo),
+    ]);
+    for (const path of [old, registered, sharesNar, narOnly]) await setUploadAge(path, 8);
+    await setUploadAge(recent, 6);
+    await testEnv.DB.prepare("UPDATE objects SET uploaded_at = ? WHERE r2_key = ?").bind(daysAgo(8), uploading.nar).run();
+    await runCronUntilIdle();
+    for (const key of [old.narinfo, old.nar, sharesNar.narinfo, narOnly.nar]) expect([key, await objectExists(key)]).toEqual([key, GONE]);
+    for (const key of [recent.narinfo, recent.nar, registered.narinfo, registered.nar, uploading.nar]) expect([key, await objectExists(key)]).toEqual([key, KEPT]);
+    const audit = await testEnv.DB.prepare("SELECT actor, details_json FROM audit_log WHERE action = 'unclassified_expired'").all();
+    expect(audit.results).toEqual([{ actor: "gc", details_json: '{"objects":3}' }]);
+  });
+
+  it("removes unclassified objects beyond one page and records each page", async () => {
+    await testEnv.DB.prepare(
+      `WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 1001)
+       INSERT INTO objects (r2_key, kind, etag, sha256, size, uploaded_at, state)
+       SELECT 'nar/loose-page-' || i || '.nar', 'nar', 'etag', 'sha', 1, ?, 'ready' FROM s`,
+    ).bind(daysAgo(8)).run();
+    await runCronUntilIdle();
+    const left = await testEnv.DB.prepare("SELECT COUNT(*) AS count FROM objects WHERE r2_key LIKE 'nar/loose-page-%'").first("count");
+    const audit = await testEnv.DB.prepare("SELECT details_json FROM audit_log WHERE action = 'unclassified_expired' ORDER BY id DESC LIMIT 2").all();
+    expect(left).toBe(0);
+    expect(audit.results.map((row) => row.details_json)).toEqual(['{"objects":1}', '{"objects":1000}']);
+  });
+
+  it("keeps everything when the default retention exceeds the range of dates", async () => {
+    const path = await uploadPath("loose-forever");
+    await setUploadAge(path, 10_000);
+    await runCron({ ...testEnv, DEFAULT_RETENTION_DAYS: "1000000000" });
+    expect(await testEnv.DB.prepare("SELECT COUNT(*) AS count FROM jobs WHERE status != 'completed'").first("count")).toBe(0);
+    expect(await objectExists(path.nar)).toEqual(KEPT);
+  });
+
+  it("reclaims old members that a new declaration left out", async () => {
+    const [kept, dropped] = [await uploadPath("redeclare-kept"), await uploadPath("redeclare-dropped")];
+    await register("redeclare", "1", [kept, dropped]);
+    await setUploadAge(kept, 30);
+    await setUploadAge(dropped, 30);
+    await register("redeclare", "1", [kept]);
+    await runCronUntilIdle();
+    expect([await objectExists(kept.nar), await objectExists(dropped.nar)]).toEqual([KEPT, GONE]);
   });
 
   it("reports a manual run through its job", async () => {
