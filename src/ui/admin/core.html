@@ -1,0 +1,221 @@
+<script>
+  "use strict";
+  // Shared by every console script: DOM, formatting, API access, feedback, and the dialog.
+
+  const $ = (id) => document.getElementById(id);
+
+  /** Creates an element. Children are appended as nodes or text, never parsed as HTML. */
+  function el(tag, attributes = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attributes)) {
+      if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+      else if (value === true) node.setAttribute(name, "");
+      else if (value !== false && value != null) node.setAttribute(name, value);
+    }
+    node.append(...children.filter((child) => child != null && child !== false));
+    return node;
+  }
+
+  function linkButton(label, onclick, attributes = {}) {
+    return el("button", { type: "button", class: "link-button", onclick, ...attributes }, label);
+  }
+
+  const pluralNoun = (count, noun) => noun + (count === 1 ? "" : "s");
+  const plural = (count, noun) => count.toLocaleString() + " " + pluralNoun(count, noun);
+
+  function formatBytes(value) {
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let size = Number(value) || 0;
+    let unit = 0;
+    while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+    return size.toFixed(unit === 0 || size >= 10 ? 0 : 1) + " " + units[unit];
+  }
+
+  const dateFormat = new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "short", day: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+
+  function formatRemaining(seconds) {
+    for (const [unit, size] of [["day", 86400], ["hour", 3600], ["minute", 60]]) {
+      if (seconds >= size) return plural(Math.ceil(seconds / size), unit) + " left";
+    }
+    return plural(seconds, "second") + " left";
+  }
+
+  // Kept in this tab only. If storage is blocked, the session lasts until the next page load.
+  const TOKEN_KEY = "nix-cache-worker.admin-token";
+  const NOTICE_KEY = "nix-cache-worker.sign-in-notice";
+  const storage = {
+    get(key) { try { return sessionStorage.getItem(key) || ""; } catch { return ""; } },
+    set(key, value) { try { value ? sessionStorage.setItem(key, value) : sessionStorage.removeItem(key); } catch { /* Blocked. */ } },
+  };
+  let token = storage.get(TOKEN_KEY);
+
+  /** Returns to the login form. Reloading drops the loaded data and all work still in progress. */
+  function endSession(notice = "") {
+    storage.set(TOKEN_KEY, "");
+    storage.set(NOTICE_KEY, notice);
+    location.reload();
+  }
+
+  const rejections = { 401: "This token was not accepted.", 403: "This token does not have admin access." };
+
+  // API errors that the console explains in its own words, by code.
+  const explanations = { policy_name_conflict: "Another rule already has this name. Choose a different one." };
+
+  let working = 0;
+
+  /** Marks the page as working until `action` settles. */
+  async function whileWorking(action) {
+    working += 1;
+    document.body.toggleAttribute("data-working", true);
+    try {
+      return await action();
+    } finally {
+      working -= 1;
+      document.body.toggleAttribute("data-working", working > 0);
+    }
+  }
+
+  const api = (path, options) => whileWorking(() => request(path, options));
+
+  async function request(path, { method = "GET", body } = {}) {
+    const headers = { Authorization: "Bearer " + token };
+    if (body) headers["Content-Type"] = "application/json";
+    const response = await fetch("/api/admin/" + path, { method, headers, body: body && JSON.stringify(body) })
+      .catch(() => { throw new Error("Could not reach the server."); });
+    const data = await response.json().catch(() => null);
+    if (response.ok) return data;
+    const rejection = rejections[response.status];
+    if (rejection && !$("console").hidden) endSession(rejection);
+    throw new Error(rejection || explanations[data?.error?.code] || data?.error?.message || "The server answered with status " + response.status + ".");
+  }
+
+  function showStatus(message, isError = false) {
+    $("statusText").textContent = message;
+    $("status").classList.toggle("error", isError);
+    $("status").hidden = !message;
+  }
+
+  const showError = (error) => showStatus(error.message, true);
+
+  /**
+   * Pairs fetching with rendering for one region. Only the latest call has an effect: results
+   * and failures of older calls are dropped. Resolves to whether this call rendered.
+   */
+  function loader(region, fetchData, render) {
+    let latest = 0;
+    return async () => {
+      const current = ++latest;
+      region.ariaBusy = "true";
+      try {
+        const data = await fetchData();
+        if (current === latest) render(data);
+        return current === latest;
+      } catch (error) {
+        if (current === latest) throw error;
+        return false;
+      } finally {
+        if (current === latest) region.ariaBusy = "false";
+      }
+    };
+  }
+
+  // Rendered controls are recreated on every refresh, so focus is restored by data-key.
+  const findByKey = (key) => key && document.querySelector('[data-key="' + CSS.escape(key) + '"]');
+
+  function rerender(container, ...content) {
+    const key = container.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+    container.replaceChildren(...content);
+    findByKey(key)?.focus();
+  }
+
+  // A changed item stays highlighted for a moment. Refreshes recreate it, so the highlight resumes from its age.
+  const changedAt = new Map();
+
+  function highlightChange(node, key) {
+    if (!changedAt.has(key)) return node;
+    node.classList.add("changed");
+    node.style.setProperty("--age", changedAt.get(key) - performance.now() + "ms");
+    return node;
+  }
+
+  // Showing a hidden view again would restart the animations in it, so each of these runs once.
+  document.addEventListener("animationend", (event) => event.target.classList.remove("changed", "revealed"));
+
+  /** Runs one action at a time per button. Unlike `disabled`, this keeps keyboard focus on it. */
+  async function whileBusy(button, action) {
+    if (button.ariaDisabled === "true") return;
+    button.ariaDisabled = "true";
+    try {
+      await action();
+    } finally {
+      button.ariaDisabled = "false";
+    }
+  }
+
+  /** Runs `action` on submit. The form cannot be edited, resubmitted, or left until it settles. */
+  function onSubmit(form, errorOutput, action) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const focused = document.activeElement;
+      errorOutput.textContent = "";
+      form.inert = true;
+      try {
+        await action();
+        form.inert = false;
+      } catch (error) {
+        form.inert = false;
+        errorOutput.textContent = error.message;
+        focused.focus();
+      }
+    });
+  }
+
+  let dialogAction = null;
+  let dialogOpenerKey; // The data-key of the control that opened the dialog.
+
+  /**
+   * Asks for confirmation, with an optional input whose attributes are in `field`.
+   * `action` receives the input value. The dialog stays open and shows the error if it fails.
+   */
+  function openDialog({ title, text, field, submit, danger = false, action }) {
+    $("dialogTitle").textContent = title;
+    $("dialogText").textContent = text;
+    $("dialogError").textContent = "";
+    $("dialogField").hidden = !field;
+    const { label = "", ...attributes } = field || {};
+    $("dialogLabel").textContent = label;
+    $("dialogInput").replaceWith(el("input", { id: "dialogInput", autocomplete: "off", ...attributes }));
+    $("dialogSubmit").textContent = submit;
+    $("dialogSubmit").classList.toggle("danger", danger);
+    dialogAction = action;
+    dialogOpenerKey = document.activeElement?.dataset.key;
+    $("dialog").showModal();
+    $(field ? "dialogInput" : "dialogCancel").focus();
+    $("dialogInput").select();
+  }
+
+  // Escape can close any dialog, even one whose action is pending. It is reopened to show the result.
+  function reopenDialog() {
+    if (!$("dialog").open) $("dialog").showModal();
+  }
+
+  onSubmit($("dialogForm"), $("dialogError"), async () => {
+    try {
+      await dialogAction($("dialogInput").value);
+      $("dialog").close();
+    } catch (error) {
+      reopenDialog();
+      throw error;
+    }
+  });
+  $("dialogCancel").addEventListener("click", () => $("dialog").close());
+  $("dialog").addEventListener("close", () => {
+    if ($("dialogForm").inert) return reopenDialog();
+    // Return to the control that opened the dialog, or to the start of the view if it is gone.
+    (findByKey(dialogOpenerKey) || document.querySelector(".view:not([hidden]) :is(input, button)"))?.focus();
+  });
+  $("dismissStatus").addEventListener("click", () => showStatus(""));
+</script>

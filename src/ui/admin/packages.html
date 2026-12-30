@@ -1,0 +1,323 @@
+<script>
+  "use strict";
+  // The packages view: packages, tag groups, versions, and their files.
+
+  const browser = {
+    page: { query: "", offset: 0, limit: 0, total: 0, items: [] }, // What is on screen.
+    target: { query: "", offset: 0 }, // What to load next. Becomes the page once it arrives.
+    expansion: new Map(), // Explicit open/closed choices by key.
+    files: new Map(), // Version details, as promises, by version ID. Replaced by each refresh.
+    busy: new Set(), // IDs of versions with a running action.
+  };
+
+  const versionPath = (version) =>
+    "packages/" + encodeURIComponent(version.packageName) + "/versions/" + encodeURIComponent(version.versionName);
+  const versionLabel = (version) => version.packageName + " / " + version.versionName;
+  const isKept = (version) => version.pinned || version.protectedByKeepLatest;
+  const isExpired = (version) => !isKept(version) && version.retentionRemainingSeconds < 0;
+  const isDue = (version) => version.state !== "deleted" && (isExpired(version) || version.capacityExceeded);
+
+  /** Fetches a page with the query it answers. Falls back to the first page if this one emptied. */
+  async function fetchPackages({ query, offset }) {
+    const page = await api("packages?q=" + encodeURIComponent(query) + "&offset=" + offset);
+    return page.items.length || offset === 0 ? { ...page, query } : fetchPackages({ query, offset: 0 });
+  }
+
+  /** A button that shows or hides `target` and keeps that choice across refreshes. */
+  function disclosure({ key, target, open = false, onopen, content }) {
+    const button = el("button", { type: "button", class: "disclosure", "data-key": key }, ...content);
+    const apply = (expanded) => {
+      button.setAttribute("aria-expanded", String(expanded));
+      target.hidden = !expanded;
+      if (expanded) onopen?.();
+    };
+    button.addEventListener("click", () => {
+      const expanded = target.hidden;
+      browser.expansion.set(key, expanded);
+      target.classList.toggle("revealed", expanded);
+      apply(expanded);
+    });
+    apply(browser.expansion.get(key) ?? open);
+    return button;
+  }
+
+  const sortedTags = (version) => Object.entries(version.tags || {}).sort(([left], [right]) => left.localeCompare(right));
+
+  function tagNodes(tags) {
+    if (!tags.length) return [el("span", { class: "muted" }, "No tags")];
+    return tags.map(([key, value]) => el("span", { class: "tag" }, el("span", {}, key + "="), value));
+  }
+
+  function fileItem(file) {
+    return el("li", {},
+      el("span", { class: "muted" }, file.kind),
+      el("code", {}, file.key),
+      el("span", {},
+        file.size == null ? "size unknown" : formatBytes(file.size),
+        file.state !== "ready" && el("span", { class: "danger" }, " · " + (file.state || "missing"))));
+  }
+
+  async function showFiles(version, container) {
+    const { files: cache } = browser;
+    const { versionId } = version;
+    container.replaceChildren(el("span", { class: "muted" }, "Loading files…"));
+    try {
+      if (!cache.has(versionId)) cache.set(versionId, api(versionPath(version)));
+      const { files } = await cache.get(versionId);
+      container.replaceChildren(files.length ? el("ul", {}, ...files.map(fileItem)) : el("span", { class: "muted" }, "No files"));
+    } catch (error) {
+      cache.delete(versionId); // Try again when reopened.
+      container.replaceChildren(el("span", { class: "danger" }, "Could not load files: " + error.message));
+    }
+  }
+
+  /** What happens to a version and why. `share` is the remaining part of a running retention. */
+  function retentionSummary(version) {
+    if (version.state === "deleted") return { headline: "Deleted" };
+    if (version.pinned) return { headline: "Kept", reason: "pinned" };
+    if (version.protectedByKeepLatest) return { headline: "Kept", reason: "newest in group" };
+    if (isDue(version)) {
+      const headline = !version.capacityExceeded ? "Expired" : isExpired(version) ? "Expired, over capacity" : "Over capacity";
+      return { headline, reason: "due for GC", className: "danger" };
+    }
+    const seconds = version.retentionRemainingSeconds;
+    if (seconds == null) return { headline: "Not pinned" }; // Just unpinned. The refresh fills in the rest.
+    const source = version.retentionDays == null ? "" : ", set on this version";
+    return {
+      headline: formatRemaining(seconds),
+      reason: "of " + plural(version.effectiveRetentionDays, "day") + source,
+      share: seconds / (version.effectiveRetentionDays * 86400),
+    };
+  }
+
+  function retentionCell(version) {
+    const { headline, reason = "", className, share } = retentionSummary(version);
+    const cell = el("td", { class: "retention" }, el("span", { class: className }, headline), " ", el("span", { class: "muted" }, reason));
+    if (share !== undefined) {
+      const meter = el("span", { class: "meter" });
+      meter.style.setProperty("--left", Math.min(100, share * 100) + "%");
+      cell.append(meter);
+    }
+    return cell;
+  }
+
+  /** Shows a confirmed change at once, then reloads what depends on it in the background. */
+  function updateVersion({ versionId }, change) {
+    const version = browser.page.items.flatMap((item) => item.versions).find((candidate) => candidate.versionId === versionId);
+    if (version) Object.assign(version, change);
+    changedAt.set(versionId, performance.now());
+    renderPackages();
+    refresh();
+  }
+
+  /** Disables the other actions of a version while one is running. */
+  async function whileVersionBusy({ versionId }, action) {
+    browser.busy.add(versionId);
+    renderPackages();
+    try {
+      await action();
+    } catch (error) {
+      showError(error);
+    } finally {
+      browser.busy.delete(versionId);
+      renderPackages();
+    }
+  }
+
+  function editRetention(version) {
+    openDialog({
+      title: "Retention for " + versionLabel(version),
+      text: "Days are counted from registration. Leave this empty to follow the retention rules."
+        + (isKept(version) ? " This version is currently kept regardless of its age." : ""),
+      field: { label: "Days to keep", type: "number", min: 0, max: 36500, step: 1, value: version.retentionDays },
+      submit: "Save",
+      async action(value) {
+        const body = { retentionDays: value === "" ? null : Number(value) };
+        updateVersion(version, await api(versionPath(version), { method: "PATCH", body }));
+        showStatus("Updated retention for " + versionLabel(version) + ".");
+      },
+    });
+  }
+
+  async function togglePin(version) {
+    const { pinned } = await api(versionPath(version) + "/pin", { method: version.pinned ? "DELETE" : "PUT" });
+    updateVersion(version, { pinned });
+    showStatus((pinned ? "Pinned " : "Unpinned ") + versionLabel(version) + ".");
+  }
+
+  function confirmDeletion(version) {
+    openDialog({
+      title: "Delete " + versionLabel(version) + "?",
+      text: (version.pinned ? "This version is pinned. " : "")
+        + "Its files are deleted too, unless another version uses them. This cannot be undone.",
+      field: { label: "Reason, for the audit log", value: "manual cleanup", required: true, maxlength: 512 },
+      submit: "Delete version",
+      danger: true,
+      async action(reason) {
+        const { jobId } = await api(versionPath(version), {
+          method: "DELETE",
+          body: { confirmPackageName: version.packageName, confirmVersionName: version.versionName, reason },
+        });
+        updateVersion(version, { state: "deleted" });
+        followDeletion(version, jobId);
+      },
+    });
+  }
+
+  /** The version is already gone. Its job removes the files that no other version uses. */
+  async function followDeletion(version, jobId) {
+    const deleted = "Deleted " + versionLabel(version);
+    showStatus(deleted + ". Removing its files…");
+    try {
+      const finished = await followJob(jobId);
+      showStatus(deleted + (finished ? " and its files." : ". Removing its files takes longer. See Jobs."));
+    } catch (error) {
+      showStatus(deleted + ", but could not finish removing its files: " + error.message, true);
+    }
+  }
+
+  function versionActions(version) {
+    const busy = browser.busy.has(version.versionId);
+    const action = (name, label, run, className = "") => linkButton(label, (event) => {
+      // A double click must not undo its first click.
+      if (!busy && event.detail < 2) run();
+    }, {
+      class: "link-button " + className,
+      "data-key": name + ":" + version.versionId,
+      "aria-label": label + " " + versionLabel(version),
+      "aria-disabled": String(busy),
+    });
+    if (version.state === "deleted") return []; // Shown until the refresh removes it.
+    return [
+      action("retention", "Retention", () => editRetention(version)),
+      action("pin", version.pinned ? "Unpin" : "Pin", () => whileVersionBusy(version, () => togglePin(version))),
+      action("delete", "Delete", () => confirmDeletion(version), "danger"),
+    ];
+  }
+
+  function versionRows(version, showTags) {
+    const files = el("td", { colspan: 6 });
+    const fileRow = el("tr", { class: "files" }, files);
+    const name = disclosure({
+      key: "files:" + version.versionId,
+      target: fileRow,
+      onopen: () => showFiles(version, files),
+      content: [version.versionName],
+    });
+    const row = el("tr", { class: "version" },
+      el("td", {}, name, showTags && el("div", { class: "tags" }, ...tagNodes(sortedTags(version)))),
+      el("td", {}, dateFormat.format(new Date(version.registeredAt))),
+      el("td", { class: "number", "data-unit": version.fileCount === 1 ? "file" : "files" }, version.fileCount.toLocaleString()),
+      el("td", { class: "number", "data-unit": "" }, formatBytes(version.bytes)),
+      retentionCell(version),
+      el("td", {}, el("div", { class: "actions" }, ...versionActions(version))));
+    return [highlightChange(row, version.versionId), fileRow];
+  }
+
+  function tagGroups(versions) {
+    const groups = new Map();
+    for (const version of versions) {
+      const tags = sortedTags(version);
+      const key = JSON.stringify(tags);
+      if (!groups.has(key)) groups.set(key, { key, tags, versions: [] });
+      groups.get(key).versions.push(version);
+    }
+    return [...groups.values()];
+  }
+
+  /** One <tbody> for the group heading and one, which it discloses, for its versions. */
+  function groupBodies(packageName, group, isOnlyGroup) {
+    const rows = el("tbody", {}, ...group.versions.flatMap((version) => versionRows(version, false)));
+    const heading = disclosure({
+      key: JSON.stringify(["group", packageName, group.key]),
+      target: rows,
+      open: isOnlyGroup || browser.page.query !== "",
+      content: [el("span", {}, ...tagNodes(group.tags))],
+    });
+    const count = el("span", { class: "count" }, plural(group.versions.length, "version"));
+    return [el("tbody", {}, el("tr", { class: "group" }, el("td", { colspan: 6 }, heading, count))), rows];
+  }
+
+  function versionTable(item) {
+    const columns = [["", "Version"], ["col-registered", "Registered"], ["col-files number", "Files"],
+      ["col-size number", "Size"], ["col-retention", "Retention"], ["col-actions", "Actions"]];
+    const groups = tagGroups(item.versions);
+    const bodies = $("groupByTags").checked
+      ? groups.flatMap((group) => groupBodies(item.packageName, group, groups.length === 1))
+      : [el("tbody", {}, ...item.versions.flatMap((version) => versionRows(version, true)))];
+    return el("table", {},
+      el("thead", {}, el("tr", {}, ...columns.map(([className, label]) => el("th", { scope: "col", class: className }, label)))),
+      ...bodies);
+  }
+
+  function packageSection(item, isOnlyPackage) {
+    const body = el("div", { class: "package-body" }, versionTable(item));
+    const name = disclosure({
+      key: "package:" + item.packageName,
+      target: body,
+      open: isOnlyPackage || browser.page.query !== "",
+      content: [item.packageName],
+    });
+    const due = item.versions.filter(isDue).length;
+    const pinned = item.versions.filter((version) => version.pinned).length;
+    const facts = [
+      plural(item.versionCount, browser.page.query ? "matching version" : "version"),
+      pinned ? pinned.toLocaleString() + " pinned" : "",
+      formatBytes(item.bytes),
+    ].filter(Boolean).join(" · ");
+    return el("section", { class: "package" },
+      el("div", { class: "package-head" },
+        el("h2", {}, name),
+        due > 0 && el("p", { class: "danger" }, due.toLocaleString() + " due for GC"),
+        el("p", { class: "muted" }, facts)),
+      body);
+  }
+
+  function renderPackages() {
+    const { query, items, total, offset, limit } = browser.page;
+    const searching = query !== "";
+    const empty = searching
+      ? "Nothing matches “" + query + "”."
+      : "No packages yet. They appear here after the first upload.";
+    rerender($("packageList"), ...(items.length
+      ? items.map((item) => packageSection(item, total === 1))
+      : [el("p", {}, empty)]));
+
+    $("packageCount").hidden = !items.length;
+    $("packageCount").textContent = (total > items.length ? (offset + 1) + "–" + (offset + items.length) + " of " : "")
+      + plural(total, searching ? "matching package" : "package");
+    $("clearSearch").hidden = !searching;
+    $("previousPage").hidden = $("nextPage").hidden = total <= limit;
+    $("previousPage").ariaDisabled = String(offset === 0);
+    $("nextPage").ariaDisabled = String(offset + limit >= total);
+  }
+
+  const loadPackages = loader($("packageList"), () => fetchPackages(browser.target), (page) => {
+    if (page.query !== browser.page.query) browser.expansion.clear();
+    browser.page = browser.target = page;
+    browser.files = new Map();
+    renderPackages();
+  });
+
+  async function browse(query, offset) {
+    browser.target = { query, offset };
+    $("query").value = query;
+    try {
+      if (await loadPackages()) $("searchForm").scrollIntoView();
+    } catch (error) {
+      browser.target = browser.page;
+      showError(error);
+    }
+  }
+
+  function turnPage(direction) {
+    const offset = browser.page.offset + direction * browser.page.limit;
+    if (offset >= 0 && offset < browser.page.total) browse(browser.page.query, offset);
+  }
+
+  $("searchForm").addEventListener("submit", (event) => { event.preventDefault(); browse($("query").value.trim(), 0); });
+  $("clearSearch").addEventListener("click", () => { browse("", 0); $("query").focus(); });
+  $("previousPage").addEventListener("click", () => turnPage(-1));
+  $("nextPage").addEventListener("click", () => turnPage(1));
+  $("groupByTags").addEventListener("change", renderPackages);
+</script>

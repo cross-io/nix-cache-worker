@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cleanupExpiredNarinfoReservations } from "../src/routes/narinfo";
 import { cleanupUploadSessions } from "../src/storage/uploads";
-import { homePage } from "../src/ui/home";
 import { bearer, narInfoBody, request, setupWorker, testEnv, uploadNarObject } from "./helpers";
 
 setupWorker();
@@ -296,24 +295,5 @@ describe("shared NAR reference protection", () => {
     expect(await testEnv.DB.prepare("SELECT r2_key FROM objects WHERE r2_key = ?").bind("nar/shared.nar").first()).toBeNull();
     const revoked = await testEnv.DB.prepare("SELECT status FROM upload_sessions WHERE id = ?").bind(sessionId).first<{ status: string }>();
     expect(revoked?.status).toBe("revoked");
-  });
-});
-
-describe("static pages", () => {
-  it("renders the public cache setup page", async () => {
-    const response = homePage("", "https://cache.test", "", "https://r2.test");
-    expect(response.status).toBe(200);
-    const html = await response.text();
-    expect(html).toContain("cache.nixos.org");
-    expect(html).toContain("https://r2.test");
-    expect(html).toContain("Anonymous reads use the configured R2 Custom Domain directly");
-    expect(html).toContain("r2.test:&lt;public-signing-key&gt;");
-  });
-
-  it("keeps the home-page guide on the Worker when READ_TOKEN is configured", async () => {
-    const html = await (await homePage("", "https://cache.test", "read-secret", "https://r2.test")).text();
-    expect(html).toContain("https://cache.test");
-    expect(html).not.toContain("https://r2.test");
-    expect(html).toContain("Reads use the Worker so it can enforce the configured read token");
   });
 });

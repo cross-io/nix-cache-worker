@@ -1,0 +1,92 @@
+<script>
+  "use strict";
+  // Session start, navigation, and the data every view shares.
+
+  function renderTotals(overview) {
+    const totals = [
+      [pluralNoun(overview.packages, "package"), overview.packages.toLocaleString()],
+      [pluralNoun(overview.versions, "version"), overview.versions.toLocaleString()],
+      ["pinned", overview.pinnedVersions.toLocaleString()],
+      [pluralNoun(overview.cacheObjects, "object"), overview.cacheObjects.toLocaleString()],
+      ["indexed", formatBytes(overview.indexedBytes)],
+    ];
+    if (overview.unclassifiedObjects) totals.push(["not in any version", formatBytes(overview.unclassifiedBytes)]);
+    $("totals").replaceChildren(...totals.map(([label, value]) => el("div", {}, el("dt", {}, label), el("dd", {}, value))));
+  }
+
+  const loadSummary = loader(
+    $("totals"),
+    () => Promise.all([api("overview"), api("policies")]),
+    ([overview, rules]) => {
+      renderTotals(overview);
+      renderDefaultRetention(overview.defaultRetentionDays);
+      renderRules(rules.items);
+    },
+  );
+
+  /** Reloads every view. Failures are reported in the status bar. */
+  async function refresh() {
+    $("refresh").textContent = "Refreshing…";
+    try {
+      await Promise.all([loadPackages(), loadSummary(), loadJobs()]);
+    } catch (error) {
+      showStatus("Could not refresh. " + error.message, true);
+    } finally {
+      $("refresh").textContent = "Refresh";
+    }
+  }
+
+  async function runGc() {
+    try {
+      const { jobId, status } = await api("gc", { method: "POST" });
+      showStatus(status === "running" ? "GC was already running. Waiting for it…" : "GC is running…");
+      refresh();
+      showStatus(await followJob(jobId) ? "GC finished." : "GC takes longer. See Jobs.");
+    } catch (error) {
+      showStatus("Could not finish GC: " + error.message, true);
+    }
+  }
+
+  /** Shows the view that contains the element named by the URL fragment. */
+  function showView() {
+    const target = $(location.hash.slice(1) || "packages");
+    const view = target?.closest(".view") || $("packages");
+    for (const candidate of document.querySelectorAll(".view")) candidate.hidden = candidate !== view;
+    for (const link of document.querySelectorAll(".views a")) {
+      if (link.hash === "#" + view.id) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    (view.contains(target) ? target : view).scrollIntoView();
+  }
+
+  function showLogin() {
+    $("login").hidden = false;
+    $("loginError").textContent = storage.get(NOTICE_KEY);
+    storage.set(NOTICE_KEY, "");
+    $("token").focus();
+  }
+
+  function openConsole() {
+    $("login").hidden = true;
+    $("console").hidden = false;
+    showView();
+    refresh();
+  }
+
+  onSubmit($("loginForm"), $("loginError"), async () => {
+    token = $("token").value.trim();
+    await api("policies"); // The cheapest admin request, used to check the token.
+    storage.set(TOKEN_KEY, token);
+    $("token").value = "";
+    if (document.startViewTransition && matchMedia("(prefers-reduced-motion: no-preference)").matches) document.startViewTransition(openConsole);
+    else openConsole();
+  });
+  $("signOut").addEventListener("click", () => endSession());
+  $("refresh").addEventListener("click", refresh);
+  $("runGc").addEventListener("click", () => whileBusy($("runGc"), runGc));
+  addEventListener("hashchange", showView);
+
+  // A restored token opens the empty console at once. Its first requests check the token.
+  if (token) openConsole();
+  else showLogin();
+</script>

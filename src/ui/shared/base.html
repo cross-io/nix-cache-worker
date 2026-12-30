@@ -1,0 +1,77 @@
+<style>
+  :root {
+    color-scheme: light dark;
+    --field: light-dark(#8fc5ea, #1c3b56);
+    --field-ink: light-dark(#0f2338, #e2eff9);
+    --field-muted: light-dark(#2a4761, #a9c5db);
+    --field-line: light-dark(#5f93b8, #4b6b88);
+    --field-danger: light-dark(#8c1a12, #f7aaa3);
+    --bg: light-dark(#fbfcfd, #11171e);
+    --fill: light-dark(#edf2f6, #1a232d);
+    --ink: light-dark(#17212e, #dde5ed);
+    --muted: light-dark(#56657a, #94a3b6);
+    --line: light-dark(#d9e0e7, #2a3541);
+    --control-line: light-dark(#7c8b9d, #64748a);
+    --link: light-dark(#1d5d92, #87c2ec);
+    --solid: light-dark(#17304d, #b5d9ef);
+    --solid-ink: light-dark(#ffffff, #0f2338);
+    --danger: light-dark(#a9271d, #f3968e);
+    --mark: light-dark(#cbe5f7, #24496a);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 15px/1.55 system-ui, sans-serif; }
+  h1, h2, h3, p, dl, dd, pre { margin: 0; }
+  a { color: var(--link); text-underline-offset: .18em; }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  code, pre { font-family: var(--mono); font-size: .9em; }
+  code { overflow-wrap: anywhere; }
+
+  .wrap { width: 100%; max-width: 1240px; margin-inline: auto; padding-inline: clamp(16px, 4vw, 40px); }
+  .field { overflow-x: clip; background: var(--field); color: var(--field-ink); }
+  .field a { color: inherit; }
+  .field :focus-visible { outline-color: var(--field-ink); }
+  .field .button:not(.solid) { border-color: var(--field-ink); background: transparent; color: inherit; }
+  .field .button:not(.solid):hover { background: var(--field-ink); color: var(--field); }
+  .brand { display: inline-flex; align-items: center; gap: 11px; font-weight: 650; text-decoration: none; white-space: nowrap; }
+
+  /* The opening field of the home and login pages: text on the left, the snowflake on the right. */
+  .snowflake { flex: none; display: block; overflow: visible; color: #fff; pointer-events: none; }
+  .top-nav { display: flex; justify-content: space-between; align-items: center; gap: 20px; min-height: 64px; }
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) clamp(250px, 32vw, 400px); gap: 32px clamp(32px, 6vw, 88px); align-items: center; padding-block: clamp(28px, 5vw, 60px); }
+  .hero h1 { font-size: clamp(2rem, 5.4vw, 4.1rem); line-height: 1.04; font-weight: 720; letter-spacing: -.028em; }
+  .hero .snowflake { width: 100%; }
+  .muted { color: var(--muted); }
+  .danger { color: var(--danger); }
+
+  .button { min-height: 34px; padding: 5px 12px; border: 1px solid var(--control-line); border-radius: 4px; background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; }
+  .button:hover { border-color: var(--ink); }
+  button[aria-disabled="true"] { opacity: .55; cursor: default; }
+  .button.solid { border-color: var(--solid); background: var(--solid); color: var(--solid-ink); font-weight: 600; }
+  .button.solid.danger { border-color: var(--danger); background: var(--danger); color: var(--bg); }
+
+  /* Headed sections: the heading sits beside its content on wide screens. */
+  .sheet > section { display: grid; grid-template-columns: 220px minmax(0, 760px); gap: 8px 40px; padding-block: 32px; border-top: 1px solid var(--line); }
+  .sheet > section:first-child { border-top: 0; }
+  .sheet h2 { font-size: 16px; line-height: 1.45; font-weight: 650; }
+  .sheet .content { display: grid; gap: 14px; min-width: 0; }
+
+  .code { position: relative; min-width: 0; }
+  .code pre { padding: 16px; overflow-x: auto; border-radius: 4px; background: var(--fill); line-height: 1.65; }
+  .code .output { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .code mark { border-radius: 2px; background: var(--mark); box-shadow: 0 0 0 3px var(--mark); color: inherit; }
+  .code [data-copy] { position: absolute; top: 9px; right: 9px; }
+  [data-copy] { min-width: 84px; }
+  [data-copied]::before { content: ""; display: inline-block; width: 5px; height: 10px; margin-right: 8px; border: solid; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
+  .code:has([data-copy]:not([hidden])) pre { padding-right: 88px; }
+
+  .site-footer { display: flex; flex-wrap: wrap; gap: 4px 28px; margin-top: auto; width: 100%; max-width: 1240px; margin-inline: auto; padding: 40px clamp(16px, 4vw, 40px) 28px; color: var(--muted); font-size: 13px; }
+  .site-footer a { color: inherit; }
+
+  @media (max-width: 760px) {
+    .sheet > section { grid-template-columns: minmax(0, 1fr); padding-block: 26px; }
+    .hero { grid-template-columns: minmax(0, 1fr); padding-block: 8px 28px; }
+    .hero .snowflake { order: -1; width: 132px; }
+  }
+</style>

@@ -1,0 +1,17 @@
+<style>
+  .address { overflow-wrap: anywhere; }
+  .address .scheme { display: block; color: var(--field-muted); font-size: .42em; font-weight: 500; letter-spacing: -.01em; line-height: 1.5; }
+  .intro { max-width: 54ch; margin-top: 20px; font-size: 17px; }
+
+  .facts > div { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; gap: 4px 40px; align-items: center; min-height: 66px; padding-block: 12px; border-top: 1px solid var(--field-line); }
+  .facts dt { font-weight: 600; }
+  .facts dd { overflow-wrap: anywhere; }
+  .facts small { display: block; color: var(--field-muted); font-size: 13px; }
+
+  .guide { padding-block: 16px; }
+
+  @media (max-width: 760px) {
+    .facts > div { grid-template-columns: minmax(0, 1fr) auto; }
+    .facts dt { grid-column: 1 / -1; }
+  }
+</style>
